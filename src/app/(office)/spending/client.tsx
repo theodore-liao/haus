@@ -16,7 +16,8 @@ import { flowAfterRevision, reviseMatching } from "@/lib/txn-revise";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import type { RecurringBill } from "@/lib/recurring";
 import { RecurringPanel } from "../transactions/recurring";
-import { TransactionSheet, type TxnSave } from "../transactions/table";
+import { TransactionSheet, TransactionsTable, type TxnSave } from "../transactions/table";
+import { refundRows } from "@/lib/refunds";
 import type { TxnRow } from "@/lib/txn-row";
 
 /** Category labels treated as fixed costs; unchecked by default in the breakdown. */
@@ -93,15 +94,30 @@ export function SpendingClient({
     () => (popupTitle ? groupCategory(windowTxns, popupTitle) : []),
     [popupTitle, windowTxns],
   );
+  // Every transaction of the open category, so a month picked in the dialog's chart can reach outside the date chip.
+  const popupMonthLines = useMemo(() => (popupTitle ? groupCategory(liveTxns, popupTitle) : []), [popupTitle, liveTxns]);
+  const refunds = useMemo(() => refundRows(liveTxns), [liveTxns]);
+  const tabs = (
+    <Tabs value={tab} onValueChange={setTab}>
+      <TabsList>
+        <TabsTrigger value="breakdown">Breakdown</TabsTrigger>
+        <TabsTrigger value="recurring">Recurring</TabsTrigger>
+        <TabsTrigger value="refunds">Refunds</TabsTrigger>
+      </TabsList>
+    </Tabs>
+  );
+  // Refunds is Transactions' Refunds tab: its table carries its own date chips and the tabs sit in its toolbar.
+  if (tab === "refunds") {
+    return (
+      <div className="page-stack">
+        <TransactionsTable key="refunds" rows={refunds} dateChips defaultRange={initialRange} lead={tabs} />
+      </div>
+    );
+  }
   return (
     <div className="page-stack">
       <div className="section-head">
-        <Tabs value={tab} onValueChange={setTab}>
-          <TabsList>
-            <TabsTrigger value="breakdown">Breakdown</TabsTrigger>
-            <TabsTrigger value="recurring">Recurring</TabsTrigger>
-          </TabsList>
-        </Tabs>
+        {tabs}
         {tab === "breakdown" ? <ReportRange value={range} onChange={setRange} custom /> : null}
       </div>
 
@@ -152,6 +168,7 @@ export function SpendingClient({
         open={popupTitle != null}
         title={popupTitle ?? ""}
         lines={popupLines}
+        monthLines={popupMonthLines}
         onClose={() => setPopupTitle(null)}
         onOpenTxn={setEdit}
         positiveAmounts

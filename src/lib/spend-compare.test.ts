@@ -9,29 +9,45 @@ function spend(day: string, amount: number, category = "Food and drink", merchan
   return { id: `${day}-${merchant}-${amount}`, date: `${day}T00:00:00.000Z`, month: day.slice(0, 7), kind: "spend", category, merchant, amount };
 }
 
-test("the open month compares with the month before, up to the same day", () => {
-  assert.deepEqual(previousWindow("cal:2026-09", NOW), { from: "2026-08-01", to: "2026-08-21", label: "Aug 1–20" });
+test("the open month compares with the 3 months before, each up to the same day", () => {
+  assert.deepEqual(previousWindow("cal:2026-09", NOW), {
+    windows: [
+      { from: "2026-06-01", to: "2026-06-21" },
+      { from: "2026-07-01", to: "2026-07-21" },
+      { from: "2026-08-01", to: "2026-08-21" },
+    ],
+    divisor: 3,
+    label: "the Jun–Aug average, each to day 20",
+  });
 });
 
-test("a finished month compares with the whole month before", () => {
-  assert.deepEqual(previousWindow("cal:2026-08", NOW), { from: "2026-07-01", to: "2026-08-01", label: "July" });
+test("a finished month compares with the average of the 3 whole months before", () => {
+  assert.deepEqual(previousWindow("cal:2026-08", NOW), { windows: [{ from: "2026-05-01", to: "2026-08-01" }], divisor: 3, label: "the May–Jul average" });
 });
 
-test("a rolling chip compares with the same length just before it; All has no comparison", () => {
-  assert.deepEqual(previousWindow("3m", NOW), { from: "2026-03-20", to: "2026-06-20", label: "the 3 months before" });
+test("a rolling chip compares with the 3 months before it, scaled to its length; All has no comparison", () => {
+  const prev = previousWindow("1m", NOW)!;
+  assert.deepEqual(prev.windows, [{ from: "2026-05-20", to: "2026-08-20" }]);
+  assert.ok(Math.abs(prev.divisor - 92 / 32) < 1e-9);
   assert.equal(previousWindow("all", NOW), null);
 });
 
-test("category change is a fraction of the earlier spend, or new", () => {
-  const flows = [spend("2026-07-01", 100), spend("2026-08-10", 150), spend("2026-08-12", 40, "Travel", "Air")];
+test("category change is a fraction of the 3-month average, or new", () => {
+  const flows = [
+    spend("2026-05-01", 90),
+    spend("2026-06-01", 120),
+    spend("2026-07-01", 90),
+    spend("2026-08-10", 150),
+    spend("2026-08-12", 40, "Travel", "Air"),
+  ];
   const out = categoryChanges(flows, [{ label: "Food and drink", value: 150 }, { label: "Travel", value: 40 }], "cal:2026-08", NOW)!;
-  assert.equal(out.label, "July");
+  assert.equal(out.label, "the May–Jul average");
   assert.equal(out.changes.get("Food and drink"), 0.5);
   assert.equal(out.changes.get("Travel"), "new");
 });
 
-test("no comparison when stored history starts after the earlier window begins", () => {
-  const flows = [spend("2026-07-15", 100), spend("2026-08-10", 150)];
+test("no comparison when stored history starts after the 3 months before begin", () => {
+  const flows = [spend("2026-06-15", 100), spend("2026-08-10", 150)];
   assert.equal(categoryChanges(flows, [{ label: "Food and drink", value: 150 }], "cal:2026-08", NOW), null);
 });
 

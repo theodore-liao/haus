@@ -17,7 +17,18 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { storedDefaultRange } from "@/lib/prefs";
+import { sparkRangeFrom, type SparkRange } from "@/lib/sparkline";
 import { cn } from "@/lib/utils";
+
+/** Stocks and Crypto summary lines: the Settings chart window, with All opening on a year. */
+export function useSparkRange(): [SparkRange, (key: SparkRange) => void] {
+  const [range, setRange] = useState<SparkRange>(sparkRangeFrom(DEFAULT_RANGE));
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setRange(sparkRangeFrom(storedDefaultRange()));
+  }, []);
+  return [range, setRange];
+}
 
 /** Range state seeded from the Settings preference after mount (server renders the app default). */
 export function useChartRange(): [RangeKey, (key: RangeKey) => void] {
@@ -38,10 +49,12 @@ export function useReportWindow(initial: WindowKey): [WindowKey, (key: WindowKey
 
 export function ChipGroup({
   children,
+  className,
 }: {
   children: ReactNode;
+  className?: string;
 }) {
-  return <div className="flex max-w-full flex-wrap items-center gap-0.5 rounded-md border border-border bg-background/40 p-0.5">{children}</div>;
+  return <div className={cn("flex max-w-full flex-wrap items-center gap-0.5 rounded-md border border-border bg-background/40 p-0.5", className)}>{children}</div>;
 }
 
 export function Chip({
@@ -97,7 +110,7 @@ export function ReportRange({
 }) {
   const months = calendarMonthOptions(3);
   return (
-    <div className="flex flex-wrap items-center gap-2">
+    <div className="report-range flex flex-wrap items-center gap-2">
       <ChipGroup>
         {months.map((m) => (
           <Chip key={m.key} active={value === m.key} onClick={() => onChange(m.key)}>
@@ -105,7 +118,7 @@ export function ReportRange({
           </Chip>
         ))}
       </ChipGroup>
-      <ChipGroup>
+      <ChipGroup className="report-range-window">
         {RANGE_KEYS.map((key) => (
           <Chip key={key} active={value === key} onClick={() => onChange(key)}>
             {key}

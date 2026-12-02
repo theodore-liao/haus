@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ChevronRight, StickyNote } from "lucide-react";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "./ui/dialog";
 import { Money } from "./money";
@@ -9,6 +9,7 @@ import { CategoryIcon, hasCategoryIcon } from "@/lib/category-icons";
 import { categoryLabel } from "@/lib/constants";
 import { ESPP_LABEL, VEST_LABEL } from "@/lib/equity-comp";
 import { formatDate } from "@/lib/format";
+import { linesForMonth } from "@/lib/month-lines";
 import { breakdownSummary, lineLabel, type FlowEvent, type MerchantLine } from "@/lib/merchant-lines";
 import { RETIREMENT_CONTRIBUTION_LABEL } from "@/lib/outside-deposits";
 import type { TxnRow } from "@/lib/txn-row";
@@ -22,6 +23,7 @@ export function CategoryMerchantDialog({
   open,
   title,
   lines,
+  monthLines,
   onClose,
   note,
   onOpenTxn,
@@ -31,6 +33,8 @@ export function CategoryMerchantDialog({
   open: boolean;
   title: string;
   lines: MerchantLine[];
+  /** Every line on file for this title, not only the window's. A month picked in the chart is cut from these. */
+  monthLines?: MerchantLine[];
   onClose: () => void;
   note?: string;
   onOpenTxn?: (txn: TxnRow) => void;
@@ -39,17 +43,46 @@ export function CategoryMerchantDialog({
   /** This category month by month, shown above the merchants when there are two or more months. */
   trend?: TrendPoint[];
 }) {
-  const rows = [...lines].sort((a, b) => b.amount - a.amount);
+  // A bar picked in the month chart narrows the list and the total to that month.
+  const [pickedMonth, setPickedMonth] = useState<string | null>(null);
+  const chart = trend && trend.length >= 2 ? trend : null;
+  const month = chart && pickedMonth && chart.some((p) => p.month === pickedMonth) ? pickedMonth : null;
+  const cut = useMemo(() => (month ? linesForMonth(monthLines ?? lines, month) : null), [lines, monthLines, month]);
+  const rows = [...(cut ? cut.lines : lines)].sort((a, b) => b.amount - a.amount);
   const total = rows.reduce((s, r) => s + r.amount, 0);
-  const expandable = rows.some((r) => r.txns || r.events);
-  const eventOnly = rows.length > 0 && rows.every((r) => r.events?.length && !r.txns?.length);
+  // The window's width follows the whole list, so picking a month never resizes it.
+  const expandable = lines.some((r) => r.txns || r.events);
+  const eventOnly = lines.length > 0 && lines.every((r) => r.events?.length && !r.txns?.length);
   const [openMerchants, setOpenMerchants] = useState<Set<string>>(new Set());
   useEffect(() => {
     setOpenMerchants(new Set());
   }, [title, open]);
+  // Picking a month shortens the list; holding the window's height keeps the bars where the pointer just was.
+  const box = useRef<HTMLDivElement>(null);
+  const [holdHeight, setHoldHeight] = useState<number | null>(null);
+  // A different category, or reopening the window, starts on all months (adjusted during render, not in an effect).
+  const scope = `${title}|${open}`;
+  const [seenScope, setSeenScope] = useState(scope);
+  if (seenScope !== scope) {
+    setSeenScope(scope);
+    setPickedMonth(null);
+    setHoldHeight(null);
+  }
+  function pickMonth(next: string | null) {
+    setPickedMonth(next);
+    if (!next) setHoldHeight(null);
+    else if (box.current) setHoldHeight((h) => Math.max(h ?? 0, box.current?.offsetHeight ?? 0));
+    // A short month opens its merchants so the items are right there; a long one stays folded.
+    const cutLines = next ? linesForMonth(monthLines ?? lines, next).lines : [];
+    const count = cutLines.reduce((n, l) => n + (l.txns?.length ?? 0) + (l.events?.length ?? 0), 0);
+    setOpenMerchants(next && count <= 12 ? new Set(cutLines.map((l) => l.merchant)) : new Set());
+  }
+  const monthName = month ? monthTitle(month) : "";
   return (
     <Dialog open={open} onOpenChange={(v) => !v && onClose()}>
       <DialogContent
+        ref={box}
+        style={holdHeight ? { minHeight: holdHeight } : undefined}
         className={expandable && !eventOnly ? "max-w-4xl" : "max-w-xl"}
         onPointerDownOutside={(e) => {
           const node = e.target as HTMLElement | null;
@@ -68,16 +101,36 @@ export function CategoryMerchantDialog({
         </DialogHeader>
         <div className="mb-3 text-sm text-muted-foreground">
           {note ? <p className="mb-2">{note}</p> : null}
+          {month ? <span className="text-foreground">{monthName} · </span> : null}
           {breakdownSummary(title, rows)}{" "}
           · <Money value={positiveAmounts ? Math.abs(total) : total} signed={!positiveAmounts && total < 0} />
+          {month ? (
+            <>
+              {" · "}
+              <button
+                type="button"
+                className="cursor-pointer rounded-sm text-accent underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-ring"
+                onClick={() => pickMonth(null)}
+              >
+                Show all months
+              </button>
+            </>
+          ) : null}
         </div>
-        {trend && trend.length >= 2 ? (
+        {chart ? (
           <div className="mb-4">
-            <CategoryTrendChart category={title} data={trend} />
+            <CategoryTrendChart category={title} data={chart} selected={month} onSelect={pickMonth} />
+            {!month ? <p className="footnote mt-1">Click a month to list just its transactions.</p> : null}
           </div>
         ) : null}
+        {cut && cut.undated > 0 ? (
+          <p className="footnote mb-2">
+            {cut.undated} {cut.undated === 1 ? "merchant" : "merchants"} from saved history {cut.undated === 1 ? "has" : "have"} no dated
+            transactions, so {cut.undated === 1 ? "it is" : "they are"} left out of a single month.
+          </p>
+        ) : null}
         {rows.length === 0 ? (
-          <p className="text-sm text-muted-foreground">{emptyWindow(title)}</p>
+          <p className="text-sm text-muted-foreground">{month ? `No transactions in ${monthName}.` : emptyWindow(title)}</p>
         ) : (
           <ul className="space-y-2 pr-1">
             {rows.map((r, i) => {
@@ -173,6 +226,12 @@ function LineName({ line, title }: { line: MerchantLine; title: string }) {
       {label.aside ? <span className="max-w-[45%] shrink truncate text-xs text-muted-foreground">{label.aside}</span> : null}
     </span>
   );
+}
+
+/** "September 2026" from "2026-09". */
+function monthTitle(month: string) {
+  const [y, m] = month.split("-").map(Number);
+  return new Date(y, m - 1, 1).toLocaleString("en-US", { month: "long", year: "numeric" });
 }
 
 function emptyWindow(title: string) {

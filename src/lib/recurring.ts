@@ -3,6 +3,8 @@
 // A merchant is recurring only when its charges keep a set cadence (weekly, monthly, quarterly…), each gap within a
 // small window of it. Visiting the same coffee shop often is not a bill: those gaps wander. The run must still be going
 // (its last charge not long overdue), and amounts must hold steady, except utilities, whose bills vary month to month.
+// A name that shortens, lengthens, or gains a domain is still the same biller. A charge the household marked is
+// searched for again under those names, and at a price that moved, on the cadence they chose.
 import { addDays, addMonths } from "date-fns";
 import { isInternalMove, recurringMerchantKey } from "./categories";
 
@@ -74,6 +76,8 @@ const PRICE_CHANGE_MIN_DOLLARS = 0.5;
 /** How far a steady bill may drift from its typical charge; utilities get more room. */
 const STEADY_SPREAD = 0.25;
 const VARIABLE_SPREAD = 0.6;
+/** A bill the household marked may move further in price and still be the same charge. */
+const MANUAL_SPREAD = 0.6;
 /** Two charges are enough only for bill categories, and then they must match this closely (utilities excepted). */
 const PAIR_SPREAD = 0.1;
 /** A run is still going when its next charge is at most this many cadences late. */
@@ -88,6 +92,100 @@ export function billKey(label: string) {
     .replace(/\b(inc|llc|ltd|co|corp|corporation|company|pbc|plc)\b/g, " ")
     .replace(/\s+/g, " ")
     .trim();
+}
+
+/** Payment rails a bank pastes in front of the merchant, and a trailing domain or country. */
+const LEAD_NOISE = new Set(["sq", "tst", "paypal", "pp", "ckcd", "checkcard", "pos", "ach", "web", "webid", "visa", "mc"]);
+const TAIL_NOISE = new Set(["com", "net", "org", "www", "online", "http", "https", "io", "usa", "us"]);
+
+const coreCache = new Map<string, string[]>();
+
+/** The merchant's own words, without a processor, a domain, or a store number. */
+function coreTokens(label: string): string[] {
+  const cached = coreCache.get(label);
+  if (cached) return cached;
+  const tokens = billKey(label).split(" ").filter(Boolean);
+  while (tokens.length > 1 && LEAD_NOISE.has(tokens[0])) tokens.shift();
+  while (tokens.length > 1 && (TAIL_NOISE.has(tokens[tokens.length - 1]) || /^\d+$/.test(tokens[tokens.length - 1]))) tokens.pop();
+  coreCache.set(label, tokens);
+  return tokens;
+}
+
+function levenshtein(a: string, b: string) {
+  if (a === b) return 0;
+  if (!a.length) return b.length;
+  if (!b.length) return a.length;
+  let prev = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i++) {
+    const cur = [i];
+    for (let j = 1; j <= b.length; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      cur[j] = Math.min(cur[j - 1] + 1, prev[j] + 1, prev[j - 1] + cost);
+    }
+    prev = cur;
+  }
+  return prev[b.length];
+}
+
+/**
+ * One biller posted under two names: "Wm" and "WM.COM", a name that gained or lost a word, or a letter or two of drift.
+ * A short shared word ("Gas" and "Gas Station", "Metro" and "Metro Fare") stays two billers.
+ */
+export function sameBiller(a: string, b: string) {
+  const ta = coreTokens(a);
+  const tb = coreTokens(b);
+  if (!ta.length || !tb.length) return false;
+  if (ta.join("") === tb.join("")) return true;
+  const [shortT, longT] = ta.length <= tb.length ? [ta, tb] : [tb, ta];
+  const prefix = shortT.every((token, i) => longT[i] === token);
+  const extra = longT.length - shortT.length;
+  const shortLen = shortT.join("").length;
+  if (prefix && extra > 0 && extra <= 2 && shortT[0].length >= 5 && shortLen >= 6) return true;
+  const shortS = shortT.join("");
+  const longS = longT.join("");
+  if (shortS.length < 6 || longS.length / shortS.length > 1.35) return false;
+  const dist = levenshtein(shortS, longS);
+  return shortS.length >= 12 ? dist <= 2 : dist <= 1;
+}
+
+function couldMatch(a: string, b: string) {
+  const ta = coreTokens(a);
+  const tb = coreTokens(b);
+  if (!ta.length || !tb.length) return false;
+  if (ta.join("") === tb.join("")) return true;
+  const fa = ta[0];
+  const fb = tb[0];
+  if (fa[0] !== fb[0]) return false;
+  if (fa === fb) return true;
+  if (Math.min(fa.length, fb.length) >= 4 && (fa.startsWith(fb) || fb.startsWith(fa))) return true;
+  return Math.abs(fa.length - fb.length) <= 2;
+}
+
+/** Each bill key's group, so a shifted name shares the group of the name it was shortened or lengthened from. */
+export function clusterBillKeys(keys: string[]) {
+  const parent = new Map<string, string>();
+  for (const key of keys) if (key) parent.set(key, key);
+  const find = (key: string): string => {
+    const p = parent.get(key) ?? key;
+    if (p === key) return key;
+    const root = find(p);
+    parent.set(key, root);
+    return root;
+  };
+  const union = (a: string, b: string) => {
+    const ra = find(a);
+    const rb = find(b);
+    if (ra !== rb) parent.set(ra, rb);
+  };
+  const list = [...parent.keys()];
+  for (let i = 0; i < list.length; i++) {
+    for (let j = i + 1; j < list.length; j++) {
+      if (couldMatch(list[i], list[j]) && sameBiller(list[i], list[j])) union(list[i], list[j]);
+    }
+  }
+  const roots = new Map<string, string>();
+  for (const key of list) roots.set(key, find(key));
+  return roots;
 }
 
 function median(xs: number[]) {
@@ -129,6 +227,35 @@ function nearestRhythm(sorted: Charge[]): Rhythm {
   return RHYTHMS.reduce((best, r) => (Math.abs(Math.log(typical / r.days)) < Math.abs(Math.log(typical / best.days)) ? r : best), monthly);
 }
 
+/** Charges close enough in price to be one bill. A far outlier is left out so it does not break the cadence. */
+function withinSpread(charges: Charge[], spread: number) {
+  if (charges.length < 2) return charges;
+  const typical = median(charges.map((c) => c.amount));
+  if (!(typical > 0)) return charges;
+  const kept = charges.filter((c) => Math.abs(c.amount - typical) / typical <= spread);
+  return kept.length >= 2 ? kept : charges;
+}
+
+/**
+ * The charges a hand-marked bill is made of. The chosen cadence (or the nearest one) picks the run, and a price
+ * that moved is kept. When nothing repeats, every charge is used, so one marked charge still lists.
+ */
+function markedCharges(sorted: Charge[], cadence?: Cadence) {
+  const pool = withinSpread(sorted, MANUAL_SPREAD);
+  const base = pool.length >= 2 ? pool : sorted;
+  const chosen = cadence ? RHYTHMS.find((r) => r.cadence === cadence) : undefined;
+  const rhythm = chosen ?? nearestRhythm(base);
+  const runs = runsOf(base, rhythm).filter((run) => {
+    if (run.length < 2) return false;
+    const typical = median(run.map((c) => c.amount));
+    return typical > 0 && run.every((c) => Math.abs(c.amount - typical) / typical <= MANUAL_SPREAD);
+  });
+  if (!runs.length) return { charges: sorted, rhythm: chosen ?? nearestRhythm(sorted) };
+  let best = runs[0];
+  for (const run of runs) if (run.length > best.length) best = run;
+  return { charges: best, rhythm };
+}
+
 /** A bill the household marked by hand: listed from its charges, without the rhythm and steadiness checks. */
 function markedBill(label: string, sorted: Charge[], kind: RecurringKind, cadence?: Cadence): RecurringBill {
   const rhythm = RHYTHMS.find((r) => r.cadence === cadence) ?? nearestRhythm(sorted);
@@ -150,6 +277,36 @@ function markedBill(label: string, sorted: Charge[], kind: RecurringKind, cadenc
   };
 }
 
+function groupIgnored(keys: Set<string>, ignored: Set<string>) {
+  if (!ignored.size) return false;
+  for (const key of keys) {
+    if (ignored.has(key)) return true;
+    for (const other of ignored) if (sameBiller(key, other)) return true;
+  }
+  return false;
+}
+
+/** A hand mark wins over an older "off" on a shifted spelling of the same biller. */
+function markFor(keys: Set<string>, marked: ReadonlyMap<string, RecurringMark>): RecurringMark | undefined {
+  let on: RecurringMark | undefined;
+  let off = false;
+  for (const [key, mark] of marked) {
+    let hit = false;
+    for (const candidate of keys) {
+      if (candidate === key || sameBiller(candidate, key)) {
+        hit = true;
+        break;
+      }
+    }
+    if (!hit) continue;
+    if ("off" in mark) off = true;
+    else on = mark;
+  }
+  if (on) return on;
+  if (off) return { off: true };
+  return undefined;
+}
+
 export function inferRecurring(
   txns: {
     merchantName: string | null;
@@ -168,16 +325,16 @@ export function inferRecurring(
   /** Merchants the household marked as recurring, by billKey, with the kind they chose. */
   marked: ReadonlyMap<string, RecurringMark> = new Map(),
 ): RecurringBill[] {
-  const groups = new Map<string, { label: string; category: string; detailed: string; latest: Date; charges: Charge[] }>();
+  const exact = new Map<string, { label: string; category: string; detailed: string; latest: Date; charges: Charge[] }>();
   for (const t of txns) {
     if (isInternalMove(t)) continue;
     if (t.amount <= 0) continue;
     const label = t.userMerchant || t.merchantName || t.name;
-    if (!recurringMerchantKey(label) || ignored.has(recurringMerchantKey(label))) continue;
+    if (!recurringMerchantKey(label)) continue;
     const key = billKey(label);
     if (!key) continue;
     const category = (t.userCategory || t.categoryPrimary || "").toUpperCase();
-    const g = groups.get(key) ?? { label, category, detailed: "", latest: t.date, charges: [] };
+    const g = exact.get(key) ?? { label, category, detailed: "", latest: t.date, charges: [] };
     g.charges.push({ amount: t.amount, date: t.date });
     // The newest charge names the bill and sets its category.
     if (t.date >= g.latest) {
@@ -186,20 +343,41 @@ export function inferRecurring(
       g.category = category;
       g.detailed = (t.categoryDetailed || "").toUpperCase();
     }
-    groups.set(key, g);
+    exact.set(key, g);
+  }
+
+  const roots = clusterBillKeys([...exact.keys()]);
+  const groups = new Map<string, { label: string; category: string; detailed: string; latest: Date; charges: Charge[]; keys: Set<string> }>();
+  for (const [key, g] of exact) {
+    const root = roots.get(key) ?? key;
+    const merged = groups.get(root);
+    if (!merged) {
+      groups.set(root, { label: g.label, category: g.category, detailed: g.detailed, latest: g.latest, charges: [...g.charges], keys: new Set([key]) });
+      continue;
+    }
+    merged.charges.push(...g.charges);
+    merged.keys.add(key);
+    if (g.latest >= merged.latest) {
+      merged.latest = g.latest;
+      merged.label = g.label;
+      merged.category = g.category;
+      merged.detailed = g.detailed;
+    }
   }
 
   const out: RecurringBill[] = [];
-  for (const [key, g] of groups) {
-    const mark = marked.get(key);
+  for (const [, g] of groups) {
+    if (groupIgnored(g.keys, ignored)) continue;
+    const mark = markFor(g.keys, marked);
     if (mark && "off" in mark) continue;
     if (g.charges.length < 2 && !mark) continue;
     const sorted = [...g.charges].sort((a, b) => a.date.getTime() - b.date.getTime());
     const bill = BILL_CATEGORIES.test(g.category);
     const variable = VARIABLE_CATEGORIES.test(g.category);
-    // A merchant marked by hand is listed from its charges as chosen, without the rhythm and steadiness checks.
+    // A merchant marked by hand still searches for the other charges, under a shifted name or a moved price.
     if (mark) {
-      out.push(markedBill(g.label, sorted, mark.kind, mark.cadence));
+      const picked = markedCharges(sorted, mark.cadence);
+      out.push(markedBill(g.label, picked.charges, mark.kind, picked.rhythm.cadence));
       continue;
     }
     let found: { run: Charge[]; rhythm: Rhythm } | null = null;

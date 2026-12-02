@@ -126,6 +126,25 @@ select {
   stroke: none;
 }
 
+/* Cashflow chips on a phone: months stay beside the title, and 1M through Custom take the next line
+   in one row, above the phone bar. Unlayered so this wins over the flex utilities on those elements. */
+@media (max-width: 767px) {
+  .cashflow-card > .kicker {
+    flex-wrap: wrap;
+    align-items: center;
+    row-gap: 0.5rem;
+  }
+  .cashflow-card .report-range {
+    display: contents;
+  }
+  .cashflow-card .report-range-window {
+    order: 1;
+    flex: 1 0 100%;
+    flex-wrap: nowrap;
+    justify-content: flex-start;
+  }
+}
+
 .haus-empty-pattern {
   background-image:
     radial-gradient(ellipse 70% 80% at 50% 0%, rgba(168, 197, 226, 0.07), transparent 60%),

@@ -1,5 +1,5 @@
 import { PageHeader } from "@/components/page-header";
-import { getConnectionCount, getInsights, getNames, getReports } from "@/lib/queries";
+import { getConnectionCount, getInsights, getNames, getReports, getTransactions } from "@/lib/queries";
 import { getOwnerFilter } from "@/lib/request";
 import { listBudgets } from "@/lib/budgets";
 import { budgetTracker } from "@/lib/budget-tracker";
@@ -10,12 +10,13 @@ export const dynamic = "force-dynamic";
 export default async function GoalsPage() {
   const owner = await getOwnerFilter();
   const now = new Date();
-  const [insights, reports, budgets, names, connections] = await Promise.all([
+  const [insights, reports, budgets, names, connections, txns] = await Promise.all([
     getInsights(owner),
     getReports(owner),
     listBudgets(),
     getNames(),
     getConnectionCount(),
+    getTransactions(owner),
   ]);
 
   const tracker = budgetTracker(reports.flows, budgets, now);
@@ -26,8 +27,10 @@ export default async function GoalsPage() {
       <PageHeader title="Goals" />
       <GoalsClient
         tracker={tracker}
+        flows={reports.flows}
+        txns={txns}
+        archiveCoversFrom={reports.archiveCoversFrom}
         linked={connections > 0}
-        monthBudget={budgets.reduce((s, b) => s + Math.max(0, b.monthly), 0)}
         daysLeft={Math.max(0, last - now.getDate() + 1)}
         reserve={insights.insights.find((i) => i.id === "reserve") ?? null}
         retirement={insights.insights.find((i) => i.id === "retirement") ?? null}

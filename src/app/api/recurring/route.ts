@@ -5,7 +5,7 @@ import { prisma } from "@/lib/db";
 import { recurringMerchantKey } from "@/lib/categories";
 import { getReports } from "@/lib/queries";
 import { getOwnerFilter } from "@/lib/request";
-import { billKey } from "@/lib/recurring";
+import { billKey, sameBiller } from "@/lib/recurring";
 import { readRecurringMarks, writeRecurringMarks } from "@/lib/recurring-marks";
 import { readJson } from "@/lib/api";
 
@@ -21,7 +21,7 @@ const schema = z.object({
 async function listed(merchant: string) {
   const reports = await getReports(await getOwnerFilter());
   const key = billKey(merchant);
-  return reports.recurring.find((r) => billKey(r.label) === key) ?? null;
+  return reports.recurring.find((r) => billKey(r.label) === key || sameBiller(r.label, merchant)) ?? null;
 }
 
 /** Whether a merchant is listed under Recurring now, and under which kind and cadence. */
@@ -44,11 +44,18 @@ export async function POST(req: Request) {
   if (!key || !ruleKey) return NextResponse.json({ error: "Merchant required." }, { status: 400 });
 
   const marks = await readRecurringMarks();
+  for (const existing of [...marks.keys()]) {
+    if (existing !== key && sameBiller(existing, key)) marks.delete(existing);
+  }
   if (kind) {
     marks.set(key, { kind, ...(cadence ? { cadence } : {}) });
-    // A merchant removed with the X earlier is wanted again.
-    await prisma.merchantRule.updateMany({ where: { merchantKey: ruleKey, ignoreRecurring: true }, data: { ignoreRecurring: false } });
-    await prisma.merchantRule.deleteMany({ where: { merchantKey: ruleKey, ignoreRecurring: false, hidden: false, category: null, displayName: null } });
+    // A merchant removed with the X earlier is wanted again, including a shifted spelling of the same biller.
+    const ignored = await prisma.merchantRule.findMany({ where: { ignoreRecurring: true }, select: { merchantKey: true } });
+    const clear = ignored.map((row) => row.merchantKey).filter((merchantKey) => merchantKey === ruleKey || sameBiller(merchantKey, key));
+    if (clear.length) {
+      await prisma.merchantRule.updateMany({ where: { merchantKey: { in: clear } }, data: { ignoreRecurring: false } });
+      await prisma.merchantRule.deleteMany({ where: { merchantKey: { in: clear }, ignoreRecurring: false, hidden: false, category: null, displayName: null } });
+    }
   } else {
     // Unflagging takes it off the list for good. It is not a removal, so Restore removed never brings it back;
     // flagging it again does.

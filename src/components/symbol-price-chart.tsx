@@ -5,7 +5,7 @@ import { NetWorthChart } from "@/components/charts";
 
 /**
  * Draws the stored closes immediately, then asks for up to five years and swaps the line in when they arrive.
- * A coin's list refresh only keeps about 45 days, so 6M, 1Y, and All would otherwise be the same short line.
+ * A coin's list refresh keeps about a year, so All still needs the older stretches.
  */
 export function SymbolPriceChart({
   symbol,

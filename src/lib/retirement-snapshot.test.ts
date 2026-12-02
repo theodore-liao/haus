@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { keepRetireYear, partnerPay, retireTiming, retirementSnapshot } from "./retirement-snapshot";
+import { keepRetireYear, retireTiming, retirementSnapshot } from "./retirement-snapshot";
 
 const TODAY = "2026-10-16";
 // A is 40 this year, B is 45.
@@ -37,7 +37,8 @@ test("partners retiring apart: the household retires with the later one, and the
   // A at 55 is 2041; B at 65 is 2046. On A's timeline, the household retires at 60.
   assert.equal(t.retireYear, 2046);
   assert.equal(t.retireAge, 60);
-  assert.deepEqual(t.early, { key: "A", age: 55, year: 2041, pay: 90_000, payOwn: true, payFromPaychecks: false });
+  // What stops is their work income from the data; a figure typed into the old pay box is no longer read.
+  assert.deepEqual(t.early, { key: "A", age: 55, year: 2041, pay: 120_000, payOwn: false, payFromPaychecks: true });
 });
 
 test("without a figure typed in, the partner's own paychecks stand in, never half the household's", () => {
@@ -49,16 +50,6 @@ test("without a figure typed in, the partner's own paychecks stand in, never hal
   // Nobody's paychecks known yet: nothing is guessed.
   const unknown = retireTiming({ prefs, holders: BOTH, today: TODAY, partnerPay: { A: 0, B: 0 } });
   assert.deepEqual(unknown.early, { key: "B", age: 55, year: 2036, pay: 0, payOwn: false, payFromPaychecks: false });
-});
-
-test("paychecks are a partner's by what the household marked, or by the account they land in", () => {
-  const sources = [
-    { label: "Acme Corp", amount: 3_000, perYear: 26, partner: null },
-    { label: "Globex", amount: 5_000, perYear: 12, partner: "B" as const },
-    { label: "Initech", amount: 1_000, perYear: 12, partner: null },
-  ];
-  assert.deepEqual(partnerPay(sources), { A: 0, B: 60_000, unmarked: 90_000 });
-  assert.deepEqual(partnerPay(sources, { "Acme Corp": "A", Globex: "A" }), { A: 138_000, B: 0, unmarked: 12_000 });
 });
 
 test("one birthdate, or none, keeps the single retire age", () => {

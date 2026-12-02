@@ -9,7 +9,6 @@ import { AllocationChart, NetWorthChart } from "@/components/charts";
 import { CashFlowBlock } from "@/components/cash-flow-block";
 import { getAttention, getOverview, getReports, getTransactions, hasAnyLedger } from "@/lib/queries";
 import { BudgetCard } from "@/components/attention-card";
-import { budgetOutlook } from "@/lib/attention";
 import { listBudgets } from "@/lib/budgets";
 import { readBudgetDismissed } from "@/lib/budget-dismissed";
 import { overviewPillFigures } from "@/lib/overview-pills";
@@ -51,7 +50,8 @@ export default async function OverviewPage() {
   const budget = (
     <BudgetCard
       key="budget"
-      rows={budgetOutlook(reports.flows, budgets, now)}
+      flows={reports.flows}
+      budgets={budgets}
       dismissed={dismissed}
       daysLeft={lastDay - now.getDate() + 1}
       elapsed={now.getDate() / lastDay}

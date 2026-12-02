@@ -478,6 +478,7 @@ export function TransactionsTable({
         {dateChips ? (
           <div className="ml-auto">
             <ReportRange
+              custom
               value={typed.length > 0 && !chipDuringSearch ? null : range}
               onChange={(key) => {
                 setRange(key);

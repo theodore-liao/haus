@@ -2,12 +2,13 @@ import { PageHeader } from "@/components/page-header";
 import Link from "next/link";
 import { HeroCard } from "@/components/hero-card";
 import { withBlurredMoney } from "@/components/blur-money";
-import { annualisedPaychecks, annualisedSpend, getConnectionCount, getEquityComp, getOverview, getReports, getRetirement } from "@/lib/queries";
+import { annualisedPaychecks, annualisedSpend, getConnectionCount, getEquityComp, getOverview, getReports, getRetirement, savingParts } from "@/lib/queries";
 import { getOwnerFilter } from "@/lib/request";
 import { givenName, hasSpouse, isPlaceholderName } from "@/lib/owners";
 import { hausTypeLabel, isChildAccountType } from "@/lib/account-types";
 import { readProjectionPrefs } from "@/lib/projection-prefs";
-import { contributionsPriorQuarter, estimateSaving, partnerPay, retirementSnapshot } from "@/lib/retirement-snapshot";
+import { contributionsPriorQuarter, estimateSaving, retirementSnapshot } from "@/lib/retirement-snapshot";
+import { partnerWork } from "@/lib/income-owner";
 import { Pill, Pills } from "@/components/pills";
 import { formatApprox } from "@/lib/format";
 import { localDayKey } from "@/lib/range";
@@ -44,6 +45,8 @@ export default async function RetirementPage() {
   // plus retirement contributions and stock-plan purchases, which come out before take-home pay.
   const paychecks = annualisedPaychecks(reports.flows);
   const pay = paychecks.annual;
+  // Who earns what (employer plans place pay into a joint account), and income that isn't pay, such as rent.
+  const parts = await savingParts(reports.flows, now);
   const ytd = retirement.reduce((sum, row) => sum + row.ytd, 0);
   const contribWindow = contributionsPriorQuarter(retirement, now);
   const estimate = estimateSaving({
@@ -52,6 +55,7 @@ export default async function RetirementPage() {
     contributionsAnnual: contribWindow * 4,
     vestAnnual: equity.saveVests.annual,
     esppAnnual: equity.saveEspp.annual,
+    otherAnnual: parts.other.annual,
     now,
   });
   const saveNow: SaveNow | null =
@@ -75,6 +79,9 @@ export default async function RetirementPage() {
           vests: equity.saveVests.annual > 0 ? equity.saveVests : null,
           espp: equity.saveEspp.annual > 0 ? equity.saveEspp : null,
           basis: run.basis,
+          other: parts.other.sources,
+          plans: parts.plans,
+          extras: parts.extras,
         }
       : null;
 
@@ -99,7 +106,7 @@ export default async function RetirementPage() {
     saveNow: saveNow?.amount ?? null,
     childBalances: custodial.reduce((sum, row) => sum + row.balance, 0),
     householdChildren: data.names.children.map((child) => ({ id: child.id, name: child.name })),
-    partnerPay: partnerPay(paychecks.sources, projectionPrefs.payOwners),
+    partnerPay: partnerWork(paychecks.sources, projectionPrefs.payOwners, parts.plans, parts.extras),
   });
   // Partners retiring in different years: the header names both, as the planner does.
   const nameOfKey = (key: "A" | "B") => {

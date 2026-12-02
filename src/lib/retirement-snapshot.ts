@@ -43,9 +43,9 @@ export function mergeChildren(saved: PlanChildPref[] | undefined, household: { i
 }
 
 /**
- * What the household saves a year now: regular take-home pay and stock vests, minus all spending, plus
- * retirement contributions and stock-plan purchases (both come out of pay before take-home).
- * Vests, spending, contributions, and ESPP are the three complete months before this one, times 4.
+ * What the household saves a year now: regular take-home pay, stock vests, and income that isn't pay (rent, interest),
+ * minus all spending, plus retirement contributions and stock-plan purchases (both come out of pay before take-home).
+ * Vests, other income, spending, contributions, and ESPP are the three complete months before this one, times 4.
  */
 export function estimateSaving(input: {
   payAnnual: number;
@@ -56,6 +56,8 @@ export function estimateSaving(input: {
   vestAnnual?: number;
   /** ESPP purchases from those three months, already times 4. */
   esppAnnual?: number;
+  /** Income that isn't pay and keeps coming (rent, interest), from those three months, already times 4. */
+  otherAnnual?: number;
   now: Date;
 }) {
   if (!(input.payAnnual > 0) || input.spendAnnual == null) return null;
@@ -66,7 +68,8 @@ export function estimateSaving(input: {
   const contributions = Math.max(0, input.contributionsAnnual);
   const vests = Math.max(0, input.vestAnnual ?? 0);
   const espp = Math.max(0, input.esppAnnual ?? 0);
-  return { amount: input.payAnnual + vests - input.spendAnnual + contributions + espp, contributions, vests, espp, yearFraction };
+  const other = Math.max(0, input.otherAnnual ?? 0);
+  return { amount: input.payAnnual + vests + other - input.spendAnnual + contributions + espp, contributions, vests, espp, other, yearFraction };
 }
 
 /** Retirement contributions in the three complete months before this one. Times 4 is the year. */
@@ -117,25 +120,6 @@ export type RetireTiming = {
 };
 
 /**
- * Each partner's yearly take-home pay from the paychecks that are theirs: by what the household marked, or else by the
- * partner whose own account they land in. Pay into a joint account is nobody's until it is marked.
- */
-export function partnerPay(
-  sources: { label: string; amount: number; perYear: number; partner: "A" | "B" | null }[],
-  marks?: Record<string, "A" | "B"> | null,
-) {
-  const out = { A: 0, B: 0, unmarked: 0 };
-  for (const s of sources) {
-    const who = marks?.[s.label] ?? s.partner;
-    const yearly = s.amount * s.perYear;
-    if (who === "A") out.A += yearly;
-    else if (who === "B") out.B += yearly;
-    else out.unmarked += yearly;
-  }
-  return out;
-}
-
-/**
  * When each partner retires, worked out once for the planner and for every page that shows its verdict.
  * Without a partner's own retire age, both retire the year the household's single retire age gives, as before.
  */
@@ -143,7 +127,7 @@ export function retireTiming(input: {
   prefs: ProjectionPrefs;
   holders: { key: "A" | "B"; birthdate: string | null }[];
   today: string;
-  /** Each partner's take-home pay a year from their own paychecks (partnerPay), for one who stops first. */
+  /** Each partner's work income a year (partnerWork in income-owner.ts), for one who stops first. */
   partnerPay?: { A: number; B: number } | null;
 }): RetireTiming {
   const { prefs } = input;
@@ -187,10 +171,10 @@ export function retireTiming(input: {
   const retireYear = last.retireYear;
   let early: RetireTiming["early"] = null;
   if (first.retireYear < last.retireYear) {
-    const own = first.key === "A" ? prefs.stopPayA : prefs.stopPayB;
-    const theirs = Math.round(input.partnerPay?.[first.key] ?? 0);
-    const pay = own ?? theirs;
-    early = { key: first.key, age: toTimeline(first.retireYear), year: first.retireYear, pay, payOwn: own != null, payFromPaychecks: own == null && theirs > 0 };
+    // What stops is worked out from their own income: pay, vests, ESPP, plan contributions. A figure typed in the
+    // box an earlier planner asked for is no longer read.
+    const pay = Math.round(input.partnerPay?.[first.key] ?? 0);
+    early = { key: first.key, age: toTimeline(first.retireYear), year: first.retireYear, pay, payOwn: false, payFromPaychecks: pay > 0 };
   }
   return { ...base, retireAge: toTimeline(retireYear), retireYear, partners, early };
 }
@@ -247,7 +231,7 @@ export function retirementSnapshot(input: {
   saveNow: number | null;
   childBalances: number;
   householdChildren: { id: string; name: string }[];
-  /** Each partner's take-home pay a year from their own paychecks, for one who stops first without a typed figure. */
+  /** Each partner's work income a year (partnerWork in income-owner.ts), for one who stops first. */
   partnerPay?: { A: number; B: number } | null;
 }): RetirementSnapshot {
   const { prefs } = input;

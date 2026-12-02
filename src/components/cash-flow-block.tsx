@@ -121,6 +121,10 @@ export function CashFlowBlock({
     if (popup.kind === "income") return groupIncomeNode(windowTxns, netted, agg.incomeRows, popup.title);
     return groupSpendNode(windowTxns, netted, agg.spendRows, popup.title);
   }, [popup, liveTxns, windowTxns, netted, agg]);
+  const popupMonthLines = useMemo(
+    () => (popup?.kind === "budget" ? groupCategory(liveTxns, popup.title) : undefined),
+    [popup, liveTxns],
+  );
   const popupTrend = useMemo(
     () => (popup?.kind === "budget" ? categoryTrend(liveFlows, popup.title, archiveCoversFrom) : []),
     [popup, liveFlows, archiveCoversFrom],
@@ -183,7 +187,7 @@ export function CashFlowBlock({
 
   return (
     <section className="page-stack pt-2">
-      <ChartCard kicker="Cashflow" actions={<ReportRange value={range} onChange={setRange} />}>
+      <ChartCard className="cashflow-card" kicker="Cashflow" actions={<ReportRange value={range} onChange={setRange} custom />}>
         <div className="pills pills-compact pills-trio mb-4">
           <Pill kicker="Income" accent="#7EABD4">
             <Money value={incomeAll} />
@@ -305,6 +309,7 @@ export function CashFlowBlock({
         open={popup != null}
         title={popupTitle}
         lines={popupLines}
+        monthLines={popupMonthLines}
         note={otherNote}
         onClose={() => setPopup(null)}
         onOpenTxn={setEdit}

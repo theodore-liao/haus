@@ -23,12 +23,12 @@ export async function POST(req: Request) {
   const history = parsed.success ? parsed.data.history : [];
   const before = cachedCryptoDayMoves(ids).size;
   const now = new Date();
-  const from = new Date(now.getTime() - 45 * 86_400_000);
+  const from = new Date(now.getTime() - 365 * 86_400_000);
   const closesBefore = history.length ? await prisma.pricePoint.count({ where: { date: { gte: from } } }) : 0;
   const [updated] = await Promise.all([
     refreshCryptoQuotes().catch(() => 0),
     ids.length ? cryptoDayMoves(ids).catch(() => null) : null,
-    // Backfill 45 days of closes for the summary line and the 1W and 1M moves; stored series are skipped, so this is quick after once.
+    // Backfill a year of closes so the summary line can show 1y; stored series are skipped, so this is quick after once.
     history.length ? ensurePriceHistory(history.map((h) => ({ ...h, kind: "crypto" as const })), from, now).catch(() => null) : null,
   ]);
   const closesAfter = history.length ? await prisma.pricePoint.count({ where: { date: { gte: from } } }) : 0;

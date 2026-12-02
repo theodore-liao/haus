@@ -11,7 +11,7 @@ import { BrandLabel } from "@/components/brand-mark";
 import { CardIcon } from "@/components/card-icon";
 import { CategoryMerchantDialog } from "@/components/category-merchants";
 import { recurringMerchantKey } from "@/lib/categories";
-import { billKey, type RecurringBill, type RecurringKind } from "@/lib/recurring";
+import { billKey, clusterBillKeys, type RecurringBill, type RecurringKind } from "@/lib/recurring";
 import type { MerchantLine } from "@/lib/merchant-lines";
 import type { TxnRow } from "@/lib/txn-row";
 import { TransactionSheet } from "./table";
@@ -34,10 +34,14 @@ export const RECURRING_KINDS: { kind: RecurringKind; title: string; accent: stri
 
 /** Every charge behind one bill, matched the way recurring.ts groups them, as the same window the Sankey opens. */
 function billLines(rows: TxnRow[], label: string): MerchantLine[] {
-  const key = billKey(label);
-  const txns = rows
-    .filter((t) => !t.internal && t.amount > 0 && billKey(t.merchant) === key)
-    .sort((a, b) => b.date.localeCompare(a.date));
+  const candidates = rows.filter((t) => !t.internal && t.amount > 0 && billKey(t.merchant));
+  const keys = [...new Set(candidates.map((t) => billKey(t.merchant)))];
+  const labelKey = billKey(label);
+  if (labelKey && !keys.includes(labelKey)) keys.push(labelKey);
+  const roots = clusterBillKeys(keys);
+  const root = labelKey ? roots.get(labelKey) : undefined;
+  if (!root) return [];
+  const txns = candidates.filter((t) => roots.get(billKey(t.merchant)) === root).sort((a, b) => b.date.localeCompare(a.date));
   return txns.length ? [{ category: label, merchant: label, amount: txns.reduce((s, t) => s + t.amount, 0), txns }] : [];
 }
 

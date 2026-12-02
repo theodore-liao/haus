@@ -5,19 +5,9 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import type { RecurringBill } from "@/lib/recurring";
 import type { WindowKey } from "@/lib/range";
 import type { TxnRow } from "@/lib/txn-row";
+import { refundRows } from "@/lib/refunds";
 import { RecurringPanel } from "./recurring";
 import { TransactionsTable } from "./table";
-
-/**
- * A credit that is not pay, interest, or a transfer. Listed before spend is reduced by it. `internal` already settles
- * transfers and card payments, including money back from a shop that the bank filed as one (it isn't internal).
- */
-function isRefund(t: TxnRow) {
-  if (t.amount >= 0 || t.internal) return false;
-  const code = (t.category ?? "").toUpperCase();
-  if (code === "TRANSFER" || code === "INCOME" || code.startsWith("INCOME_")) return false;
-  return true;
-}
 
 export function TransactionsView({
   rows,
@@ -34,7 +24,7 @@ export function TransactionsView({
   initialRange: WindowKey;
 }) {
   const [tab, setTab] = useState("all");
-  const refunds = useMemo(() => rows.filter((t) => !t.internal && isRefund(t)), [rows]);
+  const refunds = useMemo(() => refundRows(rows), [rows]);
   const tabs = (
     <Tabs value={tab} onValueChange={setTab}>
       <TabsList>

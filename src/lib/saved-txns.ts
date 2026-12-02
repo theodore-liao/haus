@@ -7,6 +7,7 @@ import { getNames } from "./queries";
 import { savedOwnerNow } from "./report-archive";
 import type { TxnRow } from "./txn-row";
 import { EQUITY_ID_PREFIX, equityCategory, equityKind, VEST_LABEL } from "./equity-comp";
+import { storedChargeDay } from "./txn-date";
 
 const WRITE_CHUNK = 80;
 
@@ -15,6 +16,7 @@ type LiveTxn = {
   plaidTransactionId: string;
   accountId: string;
   date: Date;
+  authorizedDate?: Date | null;
   name: string;
   merchantName: string | null;
   userMerchant: string | null;
@@ -64,7 +66,7 @@ function snapshot(t: LiveTxn, paired: boolean, refundOf: string | null) {
   return {
     plaidTransactionId: t.plaidTransactionId,
     accountId: t.accountId,
-    date: t.date,
+    date: storedChargeDay(t.date, t.authorizedDate),
     name: t.name,
     merchant,
     rawMerchant: t.merchantName,
@@ -230,7 +232,7 @@ function presentLive(t: LiveTxn, names: HouseholdNames, paired: boolean, refundO
   };
   return {
     id: t.id,
-    date: t.date.toISOString(),
+    date: storedChargeDay(t.date, t.authorizedDate).toISOString(),
     name: t.name,
     merchant,
     rawMerchant: t.merchantName,

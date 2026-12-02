@@ -46,7 +46,9 @@
     ".next-prod-full/types/**/*.ts",
     ".next-prod-full/dev/types/**/*.ts",
     ".next-lan-check/types/**/*.ts",
-    ".next-lan-check/dev/types/**/*.ts"
+    ".next-lan-check/dev/types/**/*.ts",
+    ".next-demo-t4/types/**/*.ts",
+    ".next-demo-t4/dev/types/**/*.ts"
   ],
   "exclude": [
     "node_modules",

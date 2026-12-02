@@ -1,7 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { useState } from "react";
+import { useMemo, useState } from "react";
+import { useRouter } from "next/navigation";
 import { ArrowRight, SlidersHorizontal } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { HeroCard } from "@/components/hero-card";
@@ -10,11 +11,20 @@ import { Money } from "@/components/money";
 import { SectionLabel, kickerClass } from "@/components/type";
 import { cn } from "@/lib/utils";
 import { useScrollFits } from "@/lib/use-scroll-fits";
-import { netStatus, type BudgetTracker, type TrackerCell } from "@/lib/budget-tracker";
+import { budgetTracker, netStatus, type BudgetTracker, type TrackerCell } from "@/lib/budget-tracker";
+import { MonthlyBudgetEdit, replaceMonthly, saveMonthlyBudget } from "@/components/monthly-budget";
 import type { Insight } from "@/lib/insights";
 import { withBlurredMoney } from "@/components/blur-money";
 import { InfoTip } from "@/components/info-tip";
 import { InsightBreakdown } from "@/components/insight-breakdown";
+import { CategoryMerchantDialog } from "@/components/category-merchants";
+import { groupCategory } from "@/lib/category-breakdown";
+import { storedYm } from "@/lib/range";
+import { budgetFlows, type FlowRow } from "@/lib/spend-net";
+import { categoryTrend } from "@/lib/spend-compare";
+import { flowAfterRevision, reviseMatching } from "@/lib/txn-revise";
+import type { TxnRow } from "@/lib/txn-row";
+import { TransactionSheet, type TxnSave } from "../transactions/table";
 
 const INSIGHT_TONE: Record<Insight["status"], string> = { act: "bad", watch: "warn", good: "good", info: "info" };
 const TONE_ACCENT: Record<string, string> = { good: "#6FC4B0", warn: "#D4BE7A", bad: "#D48992", info: "#7EABD4" };
@@ -37,24 +47,61 @@ function EditBudgets({ label = "Edit budgets" }: { label?: string }) {
 
 export function GoalsClient({
   tracker,
+  flows,
+  txns,
+  archiveCoversFrom,
   linked,
-  monthBudget,
   daysLeft,
   reserve,
   retirement,
   retirementOn,
 }: {
   tracker: BudgetTracker;
+  flows: FlowRow[];
+  txns: TxnRow[];
+  /** First day stored history covers every institution; older months are only partly on file. */
+  archiveCoversFrom: string | null;
   /** At least one account is linked, so Spending has a Budget card. */
   linked: boolean;
-  /** This month's whole budget, every category. */
-  monthBudget: number;
   daysLeft: number;
   reserve: Insight | null;
   retirement: Insight | null;
   retirementOn: boolean;
 }) {
-  const { rows, months, totals, net } = tracker;
+  const [budgets, setBudgets] = useState(() =>
+    tracker.rows.map((row) => ({ category: row.category, monthly: row.monthly })),
+  );
+  const [seenTracker, setSeenTracker] = useState(tracker);
+  if (seenTracker !== tracker) {
+    setSeenTracker(tracker);
+    setBudgets(tracker.rows.map((row) => ({ category: row.category, monthly: row.monthly })));
+  }
+  const [trackerBox, setTrackerBox] = useState<HTMLDivElement | null>(null);
+  const trackerFits = useScrollFits(trackerBox);
+
+  // A budget category opens the same window as a Spending donut slice, over the months the tracker covers.
+  const router = useRouter();
+  const [popupTitle, setPopupTitle] = useState<string | null>(null);
+  const [edit, setEdit] = useState<TxnRow | null>(null);
+  const [liveTxns, setLiveTxns] = useState(txns);
+  const [liveFlows, setLiveFlows] = useState(flows);
+  // Fresh server data replaces local edits, adjusted during render rather than in an effect.
+  const [seen, setSeen] = useState({ txns, flows });
+  if (seen.txns !== txns || seen.flows !== flows) {
+    setSeen({ txns, flows });
+    setLiveTxns(txns);
+    setLiveFlows(flows);
+  }
+  function applySave(patch: TxnSave) {
+    const revised = reviseMatching(liveTxns, patch);
+    setLiveTxns((prev) => prev.map((row) => revised.get(row.id) ?? row));
+    setLiveFlows((prev) => prev.map((flow) => flowAfterRevision(flow, revised)));
+    setEdit((cur) => (cur && revised.has(cur.id) ? revised.get(cur.id)! : cur));
+    router.refresh();
+  }
+  const tracked = useMemo(() => budgetTracker(liveFlows, budgets), [liveFlows, budgets]);
+  const { rows, months, totals, net } = tracked;
+  const monthBudget = budgets.reduce((sum, row) => sum + Math.max(0, row.monthly), 0);
   const status = netStatus(net);
   const ahead = rows.filter((r) => netStatus(r.net) === "ahead");
   const behind = rows.filter((r) => netStatus(r.net) === "behind");
@@ -62,8 +109,29 @@ export function GoalsClient({
   const worst = behind.length ? behind[0] : null;
   const current = totals[totals.length - 1];
   const span = months.length ? `${months[0].label}–${months[months.length - 1].label}` : "";
-  const [trackerBox, setTrackerBox] = useState<HTMLDivElement | null>(null);
-  const trackerFits = useScrollFits(trackerBox);
+  const firstMonth = months.length ? months[0].ym : null;
+  // Budgets leave out the charges the household excluded, so the window does too and its total matches the table.
+  const budgetTxns = useMemo(() => liveTxns.filter((t) => !t.budgetExcluded), [liveTxns]);
+  const windowTxns = useMemo(
+    () => (firstMonth ? budgetTxns.filter((t) => storedYm(t.date) >= firstMonth) : []),
+    [budgetTxns, firstMonth],
+  );
+  const popupLines = useMemo(() => (popupTitle ? groupCategory(windowTxns, popupTitle) : []), [popupTitle, windowTxns]);
+  const popupMonthLines = useMemo(() => (popupTitle ? groupCategory(budgetTxns, popupTitle) : []), [popupTitle, budgetTxns]);
+  const popupTrend = useMemo(
+    () => (popupTitle ? categoryTrend(budgetFlows(liveFlows), popupTitle, archiveCoversFrom) : []),
+    [liveFlows, popupTitle, archiveCoversFrom],
+  );
+  const leftOut = useMemo(
+    () => (popupTitle ? groupCategory(liveTxns.filter((t) => t.budgetExcluded), popupTitle).length : 0),
+    [liveTxns, popupTitle],
+  );
+
+  async function commitBudget(category: string, monthly: number) {
+    const previous = budgets;
+    setBudgets(replaceMonthly(budgets, category, monthly));
+    await saveMonthlyBudget(category, monthly, () => setBudgets(previous));
+  }
 
   return (
     <>
@@ -161,12 +229,26 @@ export function GoalsClient({
                 </thead>
                 <tbody className="divide-y divide-border">
                   {rows.map((r) => (
-                    <tr key={r.category}>
+                    <tr
+                      key={r.category}
+                      className="cursor-pointer transition-colors hover:bg-secondary/60 has-[:focus-visible]:bg-secondary/60"
+                      onClick={() => setPopupTitle(r.category)}
+                    >
                       <td className="max-w-[14rem] truncate py-2.5 pr-3" title={r.category}>
-                        {r.category}
+                        <button
+                          type="button"
+                          className="max-w-full cursor-pointer truncate rounded-sm text-left focus-visible:outline-2 focus-visible:outline-ring"
+                          aria-label={`${r.category}: show where it went`}
+                        >
+                          {r.category}
+                        </button>
                       </td>
                       <td className="py-2.5 pr-3 text-right text-muted-foreground">
-                        <Money value={r.monthly} />
+                        <MonthlyBudgetEdit
+                          category={r.category}
+                          monthly={r.monthly}
+                          onCommit={(monthly) => void commitBudget(r.category, monthly)}
+                        />
                       </td>
                       {r.cells.map((c, i) => (
                         <td key={months[i].ym} className="py-2.5 pr-3 text-right">
@@ -206,14 +288,29 @@ export function GoalsClient({
             {/* Phones: one small card a category. */}
             <ul className="space-y-3 sm:hidden">
               {rows.map((r) => (
-                <li key={r.category} className="rounded-md border border-border p-3">
+                <li
+                  key={r.category}
+                  className="cursor-pointer rounded-md border border-border p-3 transition-colors hover:bg-secondary/60 has-[:focus-visible]:bg-secondary/60"
+                  onClick={() => setPopupTitle(r.category)}
+                >
                   <div className="flex items-center justify-between gap-2">
-                    <span className="min-w-0 truncate text-sm">{r.category}</span>
+                    <button
+                      type="button"
+                      className="min-w-0 cursor-pointer truncate rounded-sm text-left text-sm focus-visible:outline-2 focus-visible:outline-ring"
+                      aria-label={`${r.category}: show where it went`}
+                    >
+                      {r.category}
+                    </button>
                     <NetChip net={r.net} />
                   </div>
                   <div className="mt-1 flex items-baseline justify-between gap-2 text-xs text-muted-foreground">
                     <span>
-                      <Money value={r.monthly} /> / mo
+                      <MonthlyBudgetEdit
+                        category={r.category}
+                        monthly={r.monthly}
+                        unit="/ mo"
+                        onCommit={(monthly) => void commitBudget(r.category, monthly)}
+                      />
                     </span>
                     <span className="whitespace-nowrap text-sm font-semibold text-foreground">
                       <Money value={r.net} signed /> <span className="font-normal text-muted-foreground">net, 3 mo</span>
@@ -259,6 +356,19 @@ export function GoalsClient({
           )}
         </div>
       </section>
+
+      <CategoryMerchantDialog
+        open={popupTitle != null}
+        title={popupTitle ?? ""}
+        lines={popupLines}
+        monthLines={popupMonthLines}
+        note={leftOut > 0 ? "Charges left out of budgets are not listed." : undefined}
+        onClose={() => setPopupTitle(null)}
+        onOpenTxn={setEdit}
+        positiveAmounts
+        trend={popupTrend}
+      />
+      <TransactionSheet row={edit} onClose={() => setEdit(null)} onSaved={applySave} />
     </>
   );
 }

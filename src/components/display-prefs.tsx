@@ -37,7 +37,7 @@ export function DisplayPrefs({ month: initialMonth = DEFAULT_MONTH_WINDOW }: { m
     <div className="space-y-5">
       <UiScaleSlider />
 
-      <PrefRow label="Default chart window" hint="The net worth chart opens on this range.">
+      <PrefRow label="Default chart window" hint="Net worth, and the Stocks and Crypto lines. All opens those lines on a year.">
         <Segmented
           label="Default chart window"
           value={range}

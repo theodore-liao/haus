@@ -14,11 +14,11 @@ test("a custom window includes both of its days, whichever order they were picke
   assert.equal(customBounds(key).days, 20);
 });
 
-test("a custom window budgets its share of the year and compares with the same number of days before", () => {
+test("a custom window budgets its share of the year and compares with the 3 months before it, scaled to its length", () => {
   const key = customKey("2026-07-01", "2026-08-14");
   assert.ok(Math.abs(budgetMonths(key, 1) - 45 / (365.25 / 12)) < 1e-9);
   const prev = previousWindow(key)!;
-  assert.equal(prev.from, "2026-05-17");
-  assert.equal(prev.to, "2026-07-01");
-  assert.equal(prev.label, "the 45 days before");
+  assert.deepEqual(prev.windows, [{ from: "2026-04-01", to: "2026-07-01" }]);
+  assert.equal(prev.divisor, 91 / 45);
+  assert.equal(prev.label, "the average of the 3 months before");
 });

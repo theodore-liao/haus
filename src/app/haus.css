@@ -712,7 +712,8 @@ body *:hover,
    the page's bottom padding, so the Breakdown fits on one screen. */
 .donut-fixed .donut {
   flex: 0 1 auto;
-  width: min(40rem, 50%, calc(100dvh - 24.5rem));
+  /* Never smaller than a ring that can be drawn: a short window would otherwise make it 0 wide and the chart warns. */
+  width: max(11rem, min(40rem, 50%, calc(100dvh - 24.5rem)));
   max-width: 100%;
   height: auto;
   aspect-ratio: 1;

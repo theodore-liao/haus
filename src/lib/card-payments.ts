@@ -1,5 +1,6 @@
 import { prisma } from "./db";
 import { effectiveCategory, isCreditCardPayment, isTransferCategory, recurringMerchantKey } from "./categories";
+import { storedChargeDay } from "./txn-date";
 
 const WINDOW_DAYS = 5;
 const CACHE_MS = 20_000;
@@ -153,12 +154,13 @@ export async function loadCardPaymentFlags(): Promise<TransferMatchFlags> {
     globalCache.hausTransferMatch = { at: Date.now(), flags };
     return flags;
   }
-  const txns = await prisma.txn.findMany({
+  const stored = await prisma.txn.findMany({
     select: {
       id: true,
       accountId: true,
       amount: true,
       date: true,
+      authorizedDate: true,
       name: true,
       merchantName: true,
       userMerchant: true,
@@ -169,6 +171,7 @@ export async function loadCardPaymentFlags(): Promise<TransferMatchFlags> {
       isCcPayment: true,
     },
   });
+  const txns = stored.map((t) => ({ ...t, date: storedChargeDay(t.date, t.authorizedDate) }));
   const refunds = merchantRefunds(txns);
   // A refund is never half of a transfer, however its amount lines up with a payment elsewhere.
   const flags = { enabled: true, paired: classifyTransfers(txns.filter((t) => !refunds.has(t.id))), refunds };

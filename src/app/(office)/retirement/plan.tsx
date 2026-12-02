@@ -44,7 +44,8 @@ import {
   type ExpenseKind,
   type PlanExpensePref,
 } from "@/lib/plan-expenses";
-import { PLAN_DEFAULTS, mergeChildren, partnerPay, retireTiming } from "@/lib/retirement-snapshot";
+import { PLAN_DEFAULTS, mergeChildren, retireTiming } from "@/lib/retirement-snapshot";
+import { employerOwner, partnerWork, type OtherIncomeSource, type WorkExtras, type WorkPlan } from "@/lib/income-owner";
 import type { EquityEvent, EquityYear } from "@/lib/equity-comp";
 import {
   affordableSpend,
@@ -83,6 +84,12 @@ export type SaveNow = {
   /** ESPP purchases in the 3 months before this one, null when there are none. The year is that total times 4. */
   espp: (EquityYear & { items: EquityEvent[] }) | null;
   basis: string;
+  /** Income that isn't pay and keeps coming (rent, interest), each a year: the 3 months before this one, times 4. */
+  other: OtherIncomeSource[];
+  /** Each partner's workplace plans, whose names place pay that lands in a joint account. */
+  plans: WorkPlan[];
+  /** Each partner's vests, ESPP purchases, and plan contributions a year. */
+  extras: WorkExtras;
 };
 
 const LIVING = "#7EABD4";
@@ -307,11 +314,10 @@ export function RetirementPlan({
   const [healthcareAnnual, setHealthcareAnnual] = useState<number>(saved.healthcareAnnual ?? PLAN_DEFAULTS.healthcareAnnual);
   const [retireAgeA, setRetireAgeA] = useState<number | undefined>(saved.retireAgeA ?? undefined);
   const [retireAgeB, setRetireAgeB] = useState<number | undefined>(saved.retireAgeB ?? undefined);
-  const [stopPayA, setStopPayA] = useState<number | null>(saved.stopPayA ?? null);
-  const [stopPayB, setStopPayB] = useState<number | null>(saved.stopPayB ?? null);
-  // Whose each paycheck is, where its account can't say (pay into a joint account).
+  // Whose each paycheck is, where neither its account nor its employer can say.
   const [payOwners, setPayOwners] = useState<Record<string, "A" | "B">>(saved.payOwners ?? {});
-  const pay = saveNow ? partnerPay(saveNow.paySources, payOwners) : null;
+  // Each partner's work income: what stops coming in when they retire.
+  const pay = saveNow ? partnerWork(saveNow.paySources, payOwners, saveNow.plans, saveNow.extras) : null;
 
   /** One setter per saved value: update the page now, save shortly after. */
   function bind<K extends keyof ProjectionPrefs>(key: K, set: (v: NonNullable<ProjectionPrefs[K]>) => void) {
@@ -323,7 +329,7 @@ export function RetirementPlan({
 
   // When each partner retires: one shared answer with the page header and Insights, so they never disagree.
   const timing = retireTiming({
-    prefs: { holderKey, retireAge: retireAgeSaved, yearsFallback, retireAgeA, retireAgeB, stopPayA, stopPayB },
+    prefs: { holderKey, retireAge: retireAgeSaved, yearsFallback, retireAgeA, retireAgeB },
     holders,
     today,
     partnerPay: pay,
@@ -369,11 +375,6 @@ export function RetirementPlan({
     setRetireAgeA(next.retireAgeA);
     setRetireAgeB(next.retireAgeB);
     persist(next);
-  }
-  function setStopPay(key: "A" | "B", v: number | null) {
-    if (key === "A") setStopPayA(v);
-    else setStopPayB(v);
-    persist(key === "A" ? { stopPayA: v } : { stopPayB: v });
   }
   function markPay(label: string, who: "A" | "B") {
     const next = { ...payOwners, [label]: who };
@@ -584,12 +585,25 @@ export function RetirementPlan({
                       From {early.year} to {retireYear} only {isYou(lastKey) ? "you work" : `${nameOf(lastKey)} works`}
                       {early.pay > 0 ? (
                         <>
-                          , so you save about <Money value={early.pay} approx /> a year less ({whose(early.key)} take-home pay, under Assumptions).
+                          , so you save about <Money value={early.pay} approx /> a year less: what {whose(early.key)} work brings in.
                         </>
                       ) : (
-                        // No paychecks of theirs known yet: say which box counts those years rather than "$0 less".
-                        `. Pick ${whose(early.key)} paychecks, or type ${isYou(early.key) ? "your" : "their"} take-home pay, under Assumptions to count those years.`
-                      )}
+                        // Nothing of theirs found: say where to place their pay rather than "$0 less".
+                        `. Haus can't tell which pay is ${whose(early.key)}; choose in the ?.`
+                      )}{" "}
+                      <InfoTip label={`What stops when ${isYou(early.key) ? "you retire" : `${nameOf(early.key)} retires`}`}>
+                        <StopBreakdown
+                          who={early.key}
+                          whose={capital(whose(early.key))}
+                          work={pay}
+                          extras={saveNow?.extras ?? null}
+                          sources={saveNow?.paySources ?? []}
+                          marks={payOwners}
+                          plans={saveNow?.plans ?? []}
+                          names={{ A: capital(nameOf("A")), B: capital(nameOf("B")) }}
+                          onMark={markPay}
+                        />
+                      </InfoTip>
                     </p>
                   ) : null}
                 </div>
@@ -889,43 +903,6 @@ export function RetirementPlan({
                     }}
                     info={`How fast pay rises each year until you retire, counting inflation, so ${fmtRate(inflation)} just keeps pace with prices. What you save rises with it. Blank keeps pace with inflation.`}
                   />
-                  {early && lastKey ? (
-                    <NumberField
-                      label={`${capital(whose(early.key))} take-home pay`}
-                      prefix="$"
-                      money
-                      allowBlank
-                      // Their own paychecks stand in until a figure is typed.
-                      placeholder={early.payFromPaychecks ? formatApprox(early.pay) : (saveNow?.paySources.length ?? 0) > 0 ? "Not chosen" : "None found"}
-                      infoLabel={`About ${whose(early.key)} take-home pay`}
-                      value={early.payOwn ? early.pay : null}
-                      min={0}
-                      max={1e8}
-                      onValue={(v) => setStopPay(early.key, v)}
-                      info={
-                        <>
-                          {capital(whose(early.key))} yearly pay after tax, in today&apos;s prices. It stops when {isYou(early.key) ? "you retire" : `${nameOf(early.key)} retires`} in{" "}
-                          {early.year}, so until {retireYear} you save that much less a year, using savings if you need to.
-                          <PayOwners
-                            sources={saveNow?.paySources ?? []}
-                            marks={payOwners}
-                            names={{ A: capital(nameOf("A")), B: capital(nameOf("B")) }}
-                            onMark={markPay}
-                          />
-                        </>
-                      }
-                      help={
-                        <PayHelp
-                          own={early.payOwn}
-                          theirs={Math.round(pay?.[early.key] ?? 0)}
-                          unmarked={(pay?.unmarked ?? 0) > 0}
-                          found={(saveNow?.paySources.length ?? 0) > 0}
-                          whose={whose(early.key)}
-                          onPick={(v) => setStopPay(early.key, v)}
-                        />
-                      }
-                    />
-                  ) : null}
                 </div>
               </section>
             </div>
@@ -983,47 +960,73 @@ function spendHelp(annualSpend: number, spendNow: number | null, later: number, 
   );
 }
 
-/** Where a partner's pay figure comes from, in one line. */
-function PayHelp({
-  own,
-  theirs,
-  unmarked,
-  found,
+/** What a partner's work brings in a year, item by item: what stops when they retire, and the paychecks to place. */
+function StopBreakdown({
+  who,
   whose,
-  onPick,
+  work,
+  extras,
+  sources,
+  marks,
+  plans,
+  names,
+  onMark,
 }: {
-  own: boolean;
-  /** Their paychecks, a year. */
-  theirs: number;
-  /** Some paychecks land in a joint account and nobody has said whose they are. */
-  unmarked: boolean;
-  /** Any regular paychecks at all. */
-  found: boolean;
-  /** "Sam's", or "your". */
+  who: "A" | "B";
+  /** "Sam's", "Your". */
   whose: string;
-  onPick: (v: number | null) => void;
+  work: ReturnType<typeof partnerWork> | null;
+  extras: WorkExtras | null;
+  sources: SaveNow["paySources"];
+  marks: Record<string, "A" | "B">;
+  plans: WorkPlan[];
+  names: { A: string; B: string };
+  onMark: (label: string, who: "A" | "B") => void;
 }) {
-  if (own) {
-    return theirs > 0 ? (
-      <button type="button" className="cursor-pointer py-0.5 text-left underline" onClick={() => onPick(null)}>
-        Use {whose} paychecks, <Money value={theirs} approx />
-      </button>
-    ) : null;
-  }
-  if (theirs > 0) return <>From {whose} paychecks.</>;
-  if (unmarked) return <>Pick {whose} paychecks in the ?, or type {whose} pay.</>;
-  return found ? <>None of the paychecks are {whose}. Enter {whose} pay.</> : <>No paychecks found. Enter {whose} pay.</>;
+  const mine = extras?.[who];
+  const rows = [
+    { label: "Take-home pay", value: who === "A" ? (work?.payA ?? 0) : (work?.payB ?? 0) },
+    { label: "RSU vests", value: mine?.vests ?? 0 },
+    { label: "ESPP purchases", value: mine?.espp ?? 0 },
+    { label: "Retirement plan contributions", value: mine?.contributions ?? 0 },
+  ].filter((row) => row.value > 0.5);
+  return (
+    <span className="block">
+      <span className="block">
+        {whose} work income a year, in today&apos;s prices. It stops when they retire, so until the other partner retires the household saves that much
+        less. Pay is placed by the account it lands in, or by the employer on their workplace plan; vests, ESPP, and contributions by their account.
+      </span>
+      {rows.length ? (
+        <span className="mt-2 block space-y-0.5">
+          {rows.map((row) => (
+            <span key={row.label} className="flex justify-between gap-3">
+              <span>{row.label}</span>
+              <Money value={row.value} approx />
+            </span>
+          ))}
+          <span className="flex justify-between gap-3 border-t border-border pt-0.5 font-medium">
+            <span>Total</span>
+            <Money value={who === "A" ? (work?.A ?? 0) : (work?.B ?? 0)} approx />
+          </span>
+        </span>
+      ) : null}
+      <PayOwners sources={sources} marks={marks} plans={plans} names={names} onMark={onMark} />
+    </span>
+  );
 }
 
 /** The household's regular paychecks, each with whose it is: set by its account, or chosen here for a joint account. */
 function PayOwners({
   sources,
   marks,
+  plans,
   names,
   onMark,
 }: {
   sources: SaveNow["paySources"];
   marks: Record<string, "A" | "B">;
+  /** Workplace plans, whose employer names place pay that lands in a joint account. */
+  plans: WorkPlan[];
   names: { A: string; B: string };
   onMark: (label: string, who: "A" | "B") => void;
 }) {
@@ -1042,7 +1045,7 @@ function PayOwners({
           </span>
           <Segmented
             label={`Whose pay is ${source.label}`}
-            value={marks[source.label] ?? source.partner ?? ("" as "A" | "B")}
+            value={marks[source.label] ?? source.partner ?? employerOwner(source.label, plans) ?? ("" as "A" | "B")}
             onChange={(who) => onMark(source.label, who)}
             options={[
               { value: "A", label: names.A },
@@ -1240,6 +1243,31 @@ function SaveBreakdown({ saveNow }: { saveNow: SaveNow }) {
               <p className="footnote mt-1">
                 {saveNow.vests.count} {saveNow.vests.count === 1 ? "vest" : "vests"} in the 3 months before this one add up to <Money value={saveNow.vests.total} />, times 4 for a
                 year. Averaged this way so one vest does not swing the result. Amounts are the shares you kept, after tax withholding.
+              </p>
+            </div>
+          ) : null}
+          {saveNow.other.length ? (
+            <div>
+              <div className="flex justify-between gap-3 font-medium">
+                <dt>+ Other income</dt>
+                <dd>
+                  <Money value={saveNow.other.reduce((sum, source) => sum + source.annual, 0)} />
+                </dd>
+              </div>
+              <ul className="mt-1 space-y-0.5 text-muted-foreground">
+                {saveNow.other.map((source, i) => (
+                  <li key={`${source.label}-${i}`} className="flex items-start justify-between gap-3">
+                    <span className="min-w-0 truncate">
+                      {source.label}
+                      {source.category !== source.label ? ` · ${source.category}` : ""}
+                    </span>
+                    <Money value={source.annual} />
+                  </li>
+                ))}
+              </ul>
+              <p className="footnote mt-1">
+                Income that isn&apos;t pay, such as rent or interest, in the 3 months before this one, times 4. Only sources that came in at least two of those months
+                count, so a one-off doesn&apos;t.
               </p>
             </div>
           ) : null}

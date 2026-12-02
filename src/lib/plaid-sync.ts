@@ -19,6 +19,8 @@ import { clearCardPaymentCache, loadCardPaymentFlags } from "./card-payments";
 import { merchantKey as normalizeMerchantKey, ruleKeyBase, ruleKeyIsMatched } from "./categories";
 import { moveBudgetExcluded } from "./budget-excluded";
 import { archiveEquityEvents, archiveTransactions } from "./saved-txns";
+import { chargeDay, storedChargeDay } from "./txn-date";
+import { dayKey, localDayKey } from "./range";
 import {
   deleteTxnUserEdit,
   hasTxnUserFields,
@@ -35,6 +37,8 @@ type SyncTxn = {
   pending_transaction_id?: string | null;
   date: string;
   authorized_date?: string | null;
+  authorized_datetime?: string | null;
+  datetime?: string | null;
   name: string;
   merchant_name?: string | null;
   amount: number;
@@ -50,6 +54,8 @@ function asSyncTxn(txn: Transaction): SyncTxn {
     pending_transaction_id: txn.pending_transaction_id,
     date: txn.date,
     authorized_date: txn.authorized_date,
+    authorized_datetime: txn.authorized_datetime,
+    datetime: txn.datetime,
     name: txn.name,
     merchant_name: txn.merchant_name,
     amount: txn.amount,
@@ -198,7 +204,7 @@ export async function applyPlaidTransactionChanges(
     const kept = preservedUserFields(existing ? userFieldsOf(existing) : null, fallback);
     const data = {
       accountId,
-      date: new Date(txn.date),
+      date: storedDate(txn),
       authorizedDate: txn.authorized_date ? new Date(txn.authorized_date) : null,
       name: txn.name,
       merchantName: txn.merchant_name ?? null,
@@ -272,8 +278,79 @@ async function syncTransactions(accessToken: string, itemDbId: string, cursor: s
     where: { id: itemDbId },
     data: { transactionsCursor: next || null },
   });
+  try {
+    // The sync feed often has only the posted day. The last two weeks still carry the time the charge was made.
+    await alignRecentChargeDays(accessToken);
+  } catch {
+    // The pages also prefer an earlier authorized day. A miss here does not fail the sync.
+  }
   const ruled = await applyMatchedMerchantRules();
   await archiveTransactions({ id: ruled, plaidTransactionId: [...posted] });
+}
+
+/** The day the charge counts on, stored at UTC midnight so every page reads one calendar day. */
+function storedDate(txn: SyncTxn) {
+  const day = chargeDay({
+    date: txn.date,
+    authorizedDate: txn.authorized_date,
+    authorizedDatetime: txn.authorized_datetime,
+    datetime: txn.datetime,
+  });
+  return new Date(`${day}T00:00:00Z`);
+}
+
+/**
+ * Move a stored charge back to the day it was authorized when that day is earlier than the day it posted.
+ * Then reread the last two weeks, where a real timestamp can fall on the previous evening while both dates say today.
+ */
+export async function alignRecentChargeDays(accessToken: string) {
+  const moved = new Set<string>();
+  const rows = await prisma.txn.findMany({
+    select: { id: true, date: true, authorizedDate: true, pending: true },
+  });
+  for (const row of rows) {
+    const next = dayKey(storedChargeDay(row.date, row.authorizedDate));
+    if (next === dayKey(row.date)) continue;
+    await prisma.txn.update({ where: { id: row.id }, data: { date: new Date(`${next}T00:00:00Z`) } });
+    if (!row.pending) moved.add(row.id);
+  }
+
+  const end = new Date();
+  const start = new Date(end);
+  start.setDate(start.getDate() - 14);
+  const plaid = getPlaidClient();
+  let offset = 0;
+  let total = Infinity;
+  while (offset < total && offset < 2000) {
+    const res = await withPlaidRetry(() =>
+      plaid.transactionsGet({
+        access_token: accessToken,
+        start_date: localDayKey(start),
+        end_date: localDayKey(end),
+        options: { count: 500, offset },
+      }),
+    );
+    total = res.data.total_transactions;
+    const page = res.data.transactions;
+    for (const txn of page) {
+      const day = chargeDay({
+        date: txn.date,
+        authorizedDate: txn.authorized_date,
+        authorizedDatetime: txn.authorized_datetime,
+        datetime: txn.datetime,
+      });
+      const existing = await prisma.txn.findUnique({
+        where: { plaidTransactionId: txn.transaction_id },
+        select: { id: true, date: true, pending: true },
+      });
+      if (!existing || dayKey(existing.date) === day) continue;
+      await prisma.txn.update({ where: { id: existing.id }, data: { date: new Date(`${day}T00:00:00Z`) } });
+      if (!existing.pending) moved.add(existing.id);
+    }
+    offset += page.length;
+    if (!page.length) break;
+  }
+  if (moved.size) await archiveTransactions({ id: [...moved] });
 }
 
 /** Fill a category only when the user has not chosen one, using the matched or unmatched rule. */
@@ -769,5 +846,12 @@ async function syncEveryItem() {
     /* quotes are optional */
   }
   await snapshotNetWorth();
+  try {
+    // New charges are on the ledger now. Recurring detection reads that ledger, including a merchant name that shifted.
+    const { getReports } = await import("./queries");
+    await getReports("all");
+  } catch {
+    // The page runs the same detection when it loads. A miss here does not fail the sync.
+  }
   return results;
 }

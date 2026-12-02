@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { holdingsPath, lastDays } from "./sparkline";
+import { holdingsPath, lastDays, lastRange, sparkRangeFrom } from "./sparkline";
 
 const now = new Date("2026-09-28T12:00:00Z");
 
@@ -15,6 +15,19 @@ test("the last 30 days start at the window's edge and report the change", () => 
   assert.equal(r.points[0].value, 100);
   assert.equal(r.change, 20);
   assert.equal(r.pct, 20);
+});
+
+test("a year keeps a point a month drops, and All in Settings opens the line on a year", () => {
+  const pts = [
+    { date: "2025-10-01T00:00:00.000Z", value: 80 },
+    { date: "2026-08-25T00:00:00.000Z", value: 100 },
+    { date: "2026-09-28T00:00:00.000Z", value: 120 },
+  ];
+  assert.equal(lastRange(pts, "1m", now).points[0].value, 100);
+  assert.equal(lastRange(pts, "1y", now).points[0].value, 80);
+  assert.equal(sparkRangeFrom("all"), "1y");
+  assert.equal(sparkRangeFrom("6m"), "6m");
+  assert.equal(sparkRangeFrom(null), "3m");
 });
 
 test("too little history gives no change", () => {

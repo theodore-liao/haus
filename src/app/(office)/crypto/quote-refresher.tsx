@@ -9,7 +9,7 @@ export function CryptoQuoteRefresher({
   history = [],
 }: {
   missing: string[];
-  /** Coins whose last 45 daily closes should be stored (summary line, 1W and 1M moves). */
+  /** Coins whose last year of daily closes should be stored (summary line). 1W and 1M only need the recent days. */
   history?: { symbol: string; coingeckoId: string | null; spot?: number | null }[];
 }) {
   const router = useRouter();

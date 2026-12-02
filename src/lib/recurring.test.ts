@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { billKey, inferRecurring, type Cadence, type RecurringKind, type RecurringMark } from "./recurring";
+import { billKey, inferRecurring, sameBiller, type Cadence, type RecurringKind, type RecurringMark } from "./recurring";
 
 const NOW = new Date("2026-09-20T12:00:00Z");
 
@@ -186,5 +186,54 @@ test("a chosen cadence sets the yearly amount", () => {
 test("a merchant switched off stays off even when it repeats on a steady rhythm", () => {
   const rows = [charge("2026-06-05", 15.49), charge("2026-07-05", 15.49), charge("2026-08-05", 15.49)];
   const off = new Map<string, RecurringMark>([[billKey("Streamflix"), { off: true }]]);
+  assert.equal(inferRecurring(rows, new Set(), NOW, off).length, 0);
+});
+
+test("a shortened, lengthened, or domain name is the same biller", () => {
+  assert.equal(sameBiller("Wm", "WM.COM"), true);
+  assert.equal(sameBiller("Streamflix", "Streamflix.com"), true);
+  assert.equal(sameBiller("Puget Sound Energy", "Puget Sound"), true);
+  assert.equal(sameBiller("Starbucks", "Starbucks 4821"), true);
+  assert.equal(sameBiller("Netflix", "Netflx"), true);
+  assert.equal(sameBiller("Metro", "Metro Fare"), false);
+  assert.equal(sameBiller("New York Times", "New York Pizza"), false);
+  assert.equal(sameBiller("Gas", "Gas Station"), false);
+});
+
+test("charges under a shifted merchant name are one bill", () => {
+  const rows = [
+    charge("2026-06-05", 11.5, "Wm"),
+    charge("2026-07-05", 11.5, "WM.COM"),
+    charge("2026-08-05", 12.1, "Wm"),
+    charge("2026-06-08", 40, "Gas", "GENERAL_MERCHANDISE"),
+    charge("2026-07-08", 40, "Gas", "GENERAL_MERCHANDISE"),
+    charge("2026-08-08", 40, "Gas", "GENERAL_MERCHANDISE"),
+    charge("2026-06-09", 40, "Gas Station", "GENERAL_MERCHANDISE"),
+    charge("2026-07-09", 40, "Gas Station", "GENERAL_MERCHANDISE"),
+    charge("2026-08-09", 40, "Gas Station", "GENERAL_MERCHANDISE"),
+  ];
+  const out = inferRecurring(rows, new Set(), NOW);
+  assert.equal(out.find((b) => b.label === "Wm")?.cadence, "monthly");
+  assert.equal(out.filter((b) => b.label === "Gas" || b.label === "Gas Station").length, 2);
+});
+
+test("removing one spelling removes the shifted name too", () => {
+  const rows = [charge("2026-06-05", 11.5, "Wm"), charge("2026-07-05", 11.5, "WM.COM"), charge("2026-08-05", 11.5, "Wm")];
+  assert.equal(inferRecurring(rows, new Set(["wm"]), NOW).length, 0);
+});
+
+test("a price that moved past the usual band is found once the household marks the charge", () => {
+  const rows = [charge("2026-06-05", 11.5, "Wm"), charge("2026-07-06", 16, "WM.COM"), charge("2026-08-05", 11.5, "Wm")];
+  assert.equal(inferRecurring(rows, new Set(), NOW).length, 0);
+  const [bill] = inferRecurring(rows, new Set(), NOW, mark("Wm", "subscription", "monthly"));
+  assert.equal(bill.manual, true);
+  assert.equal(bill.cadence, "monthly");
+  assert.equal(bill.amount, 11.5);
+  assert.deepEqual(bill.priceChange, { from: 16, to: 11.5 });
+});
+
+test("switching off one spelling keeps the shifted name off the list", () => {
+  const rows = [charge("2026-06-05", 11.5, "Wm"), charge("2026-07-05", 11.5, "WM.COM"), charge("2026-08-05", 11.5, "Wm")];
+  const off = new Map<string, RecurringMark>([[billKey("Wm"), { off: true }]]);
   assert.equal(inferRecurring(rows, new Set(), NOW, off).length, 0);
 });

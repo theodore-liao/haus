@@ -9,9 +9,12 @@ import { Money } from "./money";
 import { BudgetLabel, useOpenCategory } from "./open-category";
 import { colorFor } from "@/lib/category-colors";
 import { budgetStatus } from "@/lib/budget-window";
-import { summarizeBudget, type BudgetOutlookRow } from "@/lib/attention";
+import { budgetOutlook, summarizeBudget } from "@/lib/attention";
 import { useScrollFits } from "@/lib/use-scroll-fits";
 import { cn } from "@/lib/utils";
+import type { FlowRow } from "@/lib/spend-net";
+import type { BudgetRow } from "@/lib/budget-window";
+import { MonthlyBudgetEdit, replaceMonthly, saveMonthlyBudget } from "@/components/monthly-budget";
 
 export type RelinkNotice = { key: string; name: string };
 
@@ -23,13 +26,15 @@ const CHIP = {
 
 /** Overview's budget card: is the month on track, and how each budgeted category is doing. */
 export function BudgetCard({
-  rows,
+  flows,
+  budgets,
   dismissed,
   daysLeft,
   elapsed,
   notices,
 }: {
-  rows: BudgetOutlookRow[];
+  flows: FlowRow[];
+  budgets: BudgetRow[];
   dismissed: string[];
   daysLeft: number;
   /** Share of the month gone, through today. */
@@ -37,6 +42,13 @@ export function BudgetCard({
   notices: RelinkNotice[];
 }) {
   const openCategory = useOpenCategory();
+  const [amounts, setAmounts] = useState(budgets);
+  const [seenBudgets, setSeenBudgets] = useState(budgets);
+  if (seenBudgets !== budgets) {
+    setSeenBudgets(budgets);
+    setAmounts(budgets);
+  }
+  const rows = useMemo(() => budgetOutlook(flows, amounts), [flows, amounts]);
   const [hidden, setHidden] = useState(dismissed);
   const shown = useMemo(
     () => rows.filter((r) => !hidden.includes(r.category)),
@@ -65,6 +77,12 @@ export function BudgetCard({
       body: JSON.stringify({ id: category }),
     }).catch(() => null);
     return Boolean(res?.ok);
+  }
+
+  async function commit(category: string, monthly: number) {
+    const previous = amounts;
+    setAmounts(replaceMonthly(amounts, category, monthly));
+    await saveMonthlyBudget(category, monthly, () => setAmounts(previous));
   }
 
   async function dismiss(category: string) {
@@ -207,9 +225,12 @@ export function BudgetCard({
                         style={{ left: `${Math.min(100, elapsed * 100)}%` }}
                       />
                     </div>
-                    <div className="footnote prose-num mt-1 pl-4">
-                      <Money value={r.spent} /> of <Money value={r.budget} />
-                      {status === "ahead" ? " · ahead of pace" : null}
+                    <div className="footnote prose-num mt-1 flex flex-wrap items-center gap-2 pl-4">
+                      <span>
+                        <Money value={r.spent} /> of
+                      </span>
+                      <MonthlyBudgetEdit category={r.category} monthly={r.budget} onCommit={(monthly) => void commit(r.category, monthly)} />
+                      {status === "ahead" ? <span>ahead of pace</span> : null}
                     </div>
                   </li>
                 );

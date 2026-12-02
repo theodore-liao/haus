@@ -122,7 +122,8 @@ export function BudgetList({
         {elapsed != null ? ` The tick marks how much of the month has gone (${Math.round(elapsed * 100)}%).` : null}
       </p>
       <ul className="min-h-0 flex-1 space-y-3 overflow-x-clip overflow-y-auto pr-1">
-        {list.map((row) => (
+        {/* Largest budget first, re-sorted as amounts change; equal amounts keep the order they were added. */}
+        {[...list].sort((a, b) => b.monthly - a.monthly).map((row) => (
           <BudgetRowView
             key={row.category}
             row={row}

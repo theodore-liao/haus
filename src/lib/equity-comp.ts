@@ -31,6 +31,8 @@ export type EquityEvent = {
   security: string;
   /** The transaction's own wording, such as "RSU VEST". */
   detail?: string;
+  /** Who holds the brokerage account it landed in ("a", "b", "joint"), so it counts toward that partner's work. */
+  owner?: string;
 };
 
 /** RSU vest or ESPP purchase, judged from one investment transaction. Null for everything else. */

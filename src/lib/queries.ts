@@ -19,11 +19,13 @@ import {
   incomeSourceLabel,
   savedUserCategory,
 } from "./constants";
-import { REFUNDS } from "./flow-labels";
+import { OTHER_CATEGORIES, REFUNDS } from "./flow-labels";
 import { readBudgetExcluded } from "./budget-excluded";
+import { annualisedOtherIncome, partnerWork, personOf, workExtrasByPerson, type WorkPlan } from "./income-owner";
 import { loadCardPaymentFlags } from "./card-payments";
 import { effectiveCategory, isInternalMove, isInvestFunding, isTransferCategory, recurringMerchantKey, txnMerchantKey } from "./categories";
 import { dayKey, localDayKey, priorMonths, ymKey } from "./range";
+import { withChargeDay } from "./txn-date";
 import { plaidIdsOnLedger, savedChargeCounted, savedOwnerNow } from "./report-archive";
 
 async function hiddenMerchantKeys() {
@@ -65,13 +67,13 @@ import { propertyDebt, vehicleDebt } from "./property";
 import { loadCryptoLots, lotValue } from "./crypto-lots";
 import type { BrandKind } from "./logos";
 import { buildAttention } from "./attention";
-import { inferRecurring } from "./recurring";
+import { inferRecurring, sameBiller } from "./recurring";
 import { readRecurringMarks } from "./recurring-marks";
 export { inferRecurring };
 import { listBudgets } from "./budgets";
 import { buildInsights, rankInsights, topActions, type Debt } from "./insights";
 import { readProjectionPrefs } from "./projection-prefs";
-import { PLAN_DEFAULTS, contributionsPriorQuarter, estimateSaving, mergeChildren, partnerPay, retirementSnapshot } from "./retirement-snapshot";
+import { PLAN_DEFAULTS, contributionsPriorQuarter, estimateSaving, mergeChildren, retirementSnapshot } from "./retirement-snapshot";
 import { EQUITY_ID_PREFIX, ESPP_LABEL, SAVE_FACTOR, SAVE_MONTHS, VEST_LABEL, dedupeEspp, equityKind, equityKindOfCategory, priorQuarter, trailingYear, type EquityEvent } from "./equity-comp";
 import { realReturn } from "./retirement-plan";
 import { mustPayMonthly } from "./emergency-fund";
@@ -86,7 +88,7 @@ import {
   retirementInflows,
   unmatchedDeposits,
 } from "./outside-deposits";
-import type { FlowRow } from "./spend-net";
+import { merchantKey, type FlowRow } from "./spend-net";
 
 /** One deposit into a retirement account. */
 export type ContributionRow = { id: string; date: string; amount: number; label: string; fromPay: boolean };
@@ -302,7 +304,7 @@ export async function getOverview(filter: OwnerFilter) {
   const coins = cryptos.filter((c) => matchesOwner(c.owner, filter));
   const holds = holdings.filter((h) => matchesOwner(h.account.owner, filter));
   const recentTxns = notHidden(recentTxnsRaw, hidden);
-  const txns = recentTxns.filter((t) => matchesOwner(t.account.owner, filter));
+  const txns = recentTxns.filter((t) => matchesOwner(t.account.owner, filter)).map(withChargeDay);
 
   let cash = 0;
   let investments = 0;
@@ -781,9 +783,12 @@ export async function getCashflow(filter: OwnerFilter, month: Date, includeTrans
   const end = new Date(month.getFullYear(), month.getMonth() + 1, 1);
   const lookbackStart = subDays(start, 400);
 
+  const postedThrough = new Date(end);
+  postedThrough.setDate(postedThrough.getDate() + 8);
   const [txns, hidden, ignoredRecurring, marks] = await Promise.all([
     prisma.txn.findMany({
-      where: { date: { gte: lookbackStart, lt: end } },
+      // A charge can post up to several days after it was authorized. The extra days are dropped once it is dated.
+      where: { date: { gte: lookbackStart, lt: postedThrough } },
       include: { account: true },
       orderBy: { date: "asc" },
     }),
@@ -791,8 +796,10 @@ export async function getCashflow(filter: OwnerFilter, month: Date, includeTrans
     ignoredRecurringKeys(),
     readRecurringMarks(),
   ]);
-  const scoped = await withCardFlags(notHidden(txns, hidden).filter((t) => matchesOwner(t.account.owner, filter)));
-  const monthTxns = scoped.filter((t) => t.date >= start);
+  const scoped = (await withCardFlags(notHidden(txns, hidden).filter((t) => matchesOwner(t.account.owner, filter)))).map(
+    withChargeDay,
+  );
+  const monthTxns = scoped.filter((t) => t.date >= start && t.date < end);
 
   const spendingOf = (t: (typeof txns)[number]) => {
     if (t.amount <= 0) return 0;
@@ -870,7 +877,9 @@ async function loadVisibleTxns(filter: OwnerFilter) {
     }),
     hiddenMerchantKeys(),
   ]);
-  return withCardFlags(notHidden(allTxns, hidden).filter((t) => matchesOwner(t.account.owner, filter)));
+  return (await withCardFlags(notHidden(allTxns, hidden).filter((t) => matchesOwner(t.account.owner, filter)))).map(
+    withChargeDay,
+  );
 }
 
 export async function getTransactions(filter: OwnerFilter) {
@@ -1183,7 +1192,7 @@ export async function getSymbolDetail(symbol: string, filter: OwnerFilter) {
     lots,
     trades,
     prices: prices.map((p) => ({ date: p.date.toISOString(), close: p.close })),
-    /** Lets the price chart fill older closes after the page is up. A coin's list only keeps about 45 days. */
+    /** Lets the price chart fill older closes after the page is up. A coin's list keeps about a year. */
     history: {
       kind: isCrypto ? ("crypto" as const) : ("equity" as const),
       coingeckoId: isCrypto ? coinGeckoId(upper, coins.find((c) => c.coingeckoId)?.coingeckoId ?? null) : null,
@@ -1403,6 +1412,7 @@ export async function getEquityComp(filter: OwnerFilter, now = new Date()) {
       amount: Math.abs(t.amount),
       security: t.security?.name || t.security?.symbol || "Company stock",
       detail: t.name,
+      owner: t.account.owner,
     });
   }
   let dataStart = firstLive._min.date ? dayKey(firstLive._min.date) : null;
@@ -1410,8 +1420,9 @@ export async function getEquityComp(filter: OwnerFilter, now = new Date()) {
     const day = dayKey(s.date);
     if (!dataStart || day < dataStart) dataStart = day;
     const kind = equityKindOfCategory(s.category);
-    if (!kind || liveIds.has(s.plaidTransactionId) || !matchesOwner(savedOwnerNow(s, ownerByAccount), filter)) continue;
-    events.push({ id: s.plaidTransactionId, date: day, kind, amount: Math.abs(s.amount), security: s.rawMerchant || "Company stock", detail: s.name });
+    const owner = savedOwnerNow(s, ownerByAccount);
+    if (!kind || liveIds.has(s.plaidTransactionId) || !matchesOwner(owner, filter)) continue;
+    events.push({ id: s.plaidTransactionId, date: day, kind, amount: Math.abs(s.amount), security: s.rawMerchant || "Company stock", detail: s.name, owner });
   }
   const kept = dedupeEspp(events).sort((a, b) => b.date.localeCompare(a.date));
   return {
@@ -1435,6 +1446,34 @@ function inflowLabel(code: string, source: string) {
   const income = c === "INCOME" || c.startsWith("INCOME_");
   if (income || source === "Interest" || /cash.?back|rewards|rebate/i.test(source)) return source;
   return REFUNDS;
+}
+
+/** Income the cash flow names: pay, investment and benefit income, rent, and the stock and plan money it adds. */
+const NAMED_INCOME = new Set([
+  PFC_LABELS.INCOME_WAGES,
+  PFC_LABELS.INCOME_SALARY,
+  PFC_LABELS.INCOME_DIVIDENDS,
+  PFC_LABELS.INCOME_INTEREST_EARNED,
+  PFC_LABELS.INCOME_RETIREMENT_PENSION,
+  PFC_LABELS.INCOME_TAX_REFUND,
+  PFC_LABELS.INCOME_UNEMPLOYMENT,
+  PFC_LABELS.INCOME_CHILD_SUPPORT,
+  PFC_LABELS.INCOME_RENTAL,
+  VEST_LABEL,
+  ESPP_LABEL,
+  RETIREMENT_CONTRIBUTION_LABEL,
+  OUTSIDE_DEPOSIT_LABEL,
+]);
+
+/**
+ * The cash flow's final word on each inflow. Named income keeps its name. Money back from a merchant the household also
+ * buys from is a refund. Anything else (a check deposit, a transfer no linked account sent, an odd bank code such as
+ * a credit filed as contractor income) goes to Other rather than getting a source of its own.
+ */
+export function inflowGroup(category: string, merchant: string, boughtFrom: Set<string>) {
+  if (NAMED_INCOME.has(category as never) || /cash.?back|rewards|rebate/i.test(category) || /cash.?back|rewards|rebate/i.test(merchant)) return category;
+  if (boughtFrom.has(merchantKey(merchant))) return REFUNDS;
+  return OTHER_CATEGORIES;
 }
 
 export async function getReports(filter: OwnerFilter) {
@@ -1516,12 +1555,12 @@ export async function getReports(filter: OwnerFilter) {
   for (const e of equity.events) {
     const month = e.date.slice(0, 7);
     if (e.kind === "vest") {
-      flows.push({ id: e.id, date: e.date, month, kind: "income", category: VEST_LABEL, merchant: `${VEST_LABEL}: ${e.security}`, detail: e.detail, amount: e.amount });
+      flows.push({ id: e.id, date: e.date, month, kind: "income", category: VEST_LABEL, merchant: `${VEST_LABEL}: ${e.security}`, detail: e.detail, amount: e.amount, owner: e.owner });
       continue;
     }
     // An ESPP purchase is paid for out of pay before take-home, and lands in the brokerage as shares.
     const merchant = `ESPP: ${e.security}`;
-    flows.push({ id: e.id, date: e.date, month, kind: "income", category: ESPP_LABEL, merchant, detail: e.detail, amount: e.amount });
+    flows.push({ id: e.id, date: e.date, month, kind: "income", category: ESPP_LABEL, merchant, detail: e.detail, amount: e.amount, owner: e.owner });
     flows.push({ id: `espp-invest:${e.id}`, date: e.date, month, kind: "invest", category: "To investments", merchant, detail: e.detail, amount: e.amount });
   }
 
@@ -1530,7 +1569,7 @@ export async function getReports(filter: OwnerFilter) {
   for (const d of await retirementContributions(filter)) {
     const month = d.date.slice(0, 7);
     const merchant = d.institution;
-    flows.push({ id: `retire:${d.id}`, date: d.date, month, kind: "income", category: RETIREMENT_CONTRIBUTION_LABEL, merchant, logo: d.logo, detail: d.detail, amount: d.amount });
+    flows.push({ id: `retire:${d.id}`, date: d.date, month, kind: "income", category: RETIREMENT_CONTRIBUTION_LABEL, merchant, logo: d.logo, detail: d.detail, amount: d.amount, owner: ownerByAccount.get(d.accountId) });
     flows.push({ id: `retire-invest:${d.id}`, date: d.date, month, kind: "invest", category: "To investments", merchant, logo: d.logo, detail: d.detail, amount: d.amount });
   }
 
@@ -1538,7 +1577,7 @@ export async function getReports(filter: OwnerFilter) {
   // can't see. It is income, and it goes straight to investments.
   for (const d of await outsideBrokerageDeposits(filter)) {
     const merchant = `${d.institution} deposit`;
-    flows.push({ id: `outside:${d.id}`, date: d.date, month: d.date.slice(0, 7), kind: "income", category: OUTSIDE_DEPOSIT_LABEL, merchant, amount: d.amount });
+    flows.push({ id: `outside:${d.id}`, date: d.date, month: d.date.slice(0, 7), kind: "income", category: OUTSIDE_DEPOSIT_LABEL, merchant, amount: d.amount, owner: ownerByAccount.get(d.accountId) });
     flows.push({ id: `outside-invest:${d.id}`, date: d.date, month: d.date.slice(0, 7), kind: "invest", category: "To investments", merchant, amount: d.amount });
   }
 
@@ -1619,6 +1658,10 @@ export async function getReports(filter: OwnerFilter) {
     if (!archiveCoversFrom || date > archiveCoversFrom) archiveCoversFrom = date;
   }
 
+  // Name each inflow last, once every charge is known, so "Refunds" only ever means money back from a merchant.
+  const boughtFrom = new Set(flows.filter((f) => f.kind === "spend").map((f) => merchantKey(f.merchant)));
+  for (const f of flows) if (f.kind === "income") f.category = inflowGroup(f.category, f.merchant, boughtFrom);
+
   return {
     flows,
     recurring: inferRecurring([...txns, ...savedCharges], ignoredRecurring, new Date(), marks),
@@ -1626,8 +1669,8 @@ export async function getReports(filter: OwnerFilter) {
     removedRecurring: ignoredRecurring.size
       ? new Set(
           inferRecurring([...txns, ...savedCharges], new Set(), new Date(), marks)
-            .map((b) => recurringMerchantKey(b.label))
-            .filter((key) => ignoredRecurring.has(key)),
+            .filter((b) => [...ignoredRecurring].some((key) => recurringMerchantKey(b.label) === key || sameBiller(b.label, key)))
+            .map((b) => b.label),
         ).size
       : 0,
     archiveCoversFrom,
@@ -1771,6 +1814,7 @@ export async function getInsights(filter: OwnerFilter) {
   const spend3 = window.filter((f) => f.kind === "spend").reduce((s, f) => s + f.amount, 0);
   const housing3 = window.filter((f) => f.kind === "spend" && FIXED_SPEND.has(f.category)).reduce((s, f) => s + f.amount, 0);
   const pay = annualisedPaychecks(reports.flows);
+  const parts = await savingParts(reports.flows, now);
   const run = annualisedSpend(reports.flows, now);
 
   // Cash and what it earns.
@@ -1851,6 +1895,7 @@ export async function getInsights(filter: OwnerFilter) {
     contributionsAnnual: contribWindow * 4,
     vestAnnual: equity.saveVests.annual,
     esppAnnual: equity.saveEspp.annual,
+    otherAnnual: parts.other.annual,
     now,
   });
   const snap =
@@ -1868,7 +1913,7 @@ export async function getInsights(filter: OwnerFilter) {
           saveNow: estimate?.amount ?? null,
           childBalances,
           householdChildren: names.children.map((c) => ({ id: c.id, name: c.name })),
-          partnerPay: partnerPay(pay.sources, prefs.payOwners),
+          partnerPay: partnerWork(pay.sources, prefs.payOwners, parts.plans, parts.extras),
         })
       : null;
   const roomKeys = new Set<string>();
@@ -2057,15 +2102,27 @@ export function annualisedPaychecks(flows: Flow[]) {
       if (!hit) continue;
       const amount = median(steady.map((r) => r.amount));
       if (amount <= 0) continue;
-      // Pay that only ever lands in one partner's own account is theirs; a joint account can't say whose it is.
-      const owners = new Set(steady.map((r) => r.owner));
-      const only = owners.size === 1 ? [...owners][0] : undefined;
-      const partner = only === "a" ? "A" : only === "b" ? "B" : null;
+      // Pay that lands in one partner's own accounts is theirs, even when some of it is split into a joint account.
+      // Pay only ever into joint accounts is placed later by its employer (income-owner.ts).
+      const partner = personOf(steady.map((r) => r.owner));
       sources.push({ label: g.label, amount, cadence: hit.cadence, perYear: hit.perYear, partner });
     }
   }
   sources.sort((a, b) => b.amount * b.perYear - a.amount * a.perYear);
   return { annual: sources.reduce((s, x) => s + x.amount * x.perYear, 0), sources };
+}
+
+/**
+ * What the planner needs beyond paychecks to see what the household saves and whose work brings it in: each partner's
+ * workplace plans (their names carry the employer's, which places pay that lands in a joint account), each partner's
+ * vests, ESPP purchases, and plan contributions, and income that isn't pay (rent, interest).
+ */
+export async function savingParts(flows: Flow[], now: Date) {
+  const accounts = await prisma.account.findMany({ select: { name: true, owner: true, hausType: true } });
+  const plans: WorkPlan[] = accounts
+    .filter((a) => a.hausType === "401k" || a.hausType === "403b" || /pension|espp|stock purchase|savings plan|401|403/i.test(a.name))
+    .map((a) => ({ owner: a.owner, name: a.name }));
+  return { plans, extras: workExtrasByPerson(flows, now), other: annualisedOtherIncome(flows, now, isTakeHome) };
 }
 
 const LOAN_PAYMENTS = "Loan payments";

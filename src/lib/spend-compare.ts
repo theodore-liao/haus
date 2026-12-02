@@ -13,40 +13,55 @@ function flowDay(f: FlowRow) {
   return f.date.slice(0, 10);
 }
 
+/** How many months the comparison averages. */
+export const AVERAGE_MONTHS = 3;
+
 /**
- * The window to compare the chosen date chip against: the month before a month chip (only up to
- * the same day while the month is still open), or the same length of time just before a rolling chip.
- * `to` is exclusive. Null for All.
+ * What the chosen date chip is compared against: the average of the 3 months before it. A month chip compares with
+ * the 3 months before it (each only up to the same day while the month is still open, so a half month meets half
+ * months). Any other window compares with the 3 months just before it, scaled to the window's length. `to` is
+ * exclusive; each window's spend is divided by `divisor`. Null for All.
  */
-export function previousWindow(key: WindowKey, now = new Date()): { from: string; to: string; label: string } | null {
+export function previousWindow(
+  key: WindowKey,
+  now = new Date(),
+): { windows: { from: string; to: string }[]; divisor: number; label: string } | null {
   if (isCalKey(key)) {
     const month = asLocalDate(`${key.slice(4)}-01`);
-    const prev = addMonths(month, -1);
+    const prior = Array.from({ length: AVERAGE_MONTHS }, (_, i) => addMonths(month, -(AVERAGE_MONTHS - i)));
+    const span = `${format(prior[0], "MMM")}–${format(prior[prior.length - 1], "MMM")}`;
     if (key.slice(4) === ymKey(now)) {
-      const lastPrev = addDays(month, -1).getDate();
-      const day = Math.min(now.getDate(), lastPrev);
+      const day = now.getDate();
       return {
-        from: localDay(prev),
-        to: localDay(addDays(new Date(prev.getFullYear(), prev.getMonth(), day), 1)),
-        label: `${format(prev, "MMM")} 1–${day}`,
+        windows: prior.map((m) => {
+          const last = addDays(addMonths(m, 1), -1).getDate();
+          return { from: localDay(m), to: localDay(addDays(new Date(m.getFullYear(), m.getMonth(), Math.min(day, last)), 1)) };
+        }),
+        divisor: AVERAGE_MONTHS,
+        label: `the ${span} average, each to day ${day}`,
       };
     }
-    return { from: localDay(prev), to: localDay(month), label: format(prev, "MMMM") };
+    return { windows: [{ from: localDay(prior[0]), to: localDay(month) }], divisor: AVERAGE_MONTHS, label: `the ${span} average` };
   }
   if (key === "all") return null;
+  // The window's first day and length, then the 3 months before it scaled to that length.
+  let start: Date;
+  let days: number;
   if (isCustomKey(key)) {
-    // The same number of days just before the chosen ones.
-    const { from, days } = customBounds(key);
-    const start = asLocalDate(from);
-    return { from: localDay(addDays(start, -days)), to: localDay(start), label: days === 1 ? "the day before" : `the ${days} days before` };
+    const bounds = customBounds(key);
+    start = asLocalDate(bounds.from);
+    days = bounds.days;
+  } else {
+    const from = rangeStart(key, now)!;
+    start = new Date(from.getFullYear(), from.getMonth(), from.getDate());
+    days = Math.max(1, Math.round((new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime() - start.getTime()) / 86_400_000) + 1);
   }
-  const start = rangeStart(key, now)!;
-  const from = new Date(start.getFullYear(), start.getMonth(), start.getDate());
-  const months = key === "1m" ? 1 : key === "3m" ? 3 : key === "6m" ? 6 : 12;
+  const before = addMonths(start, -AVERAGE_MONTHS);
+  const priorDays = Math.round((start.getTime() - before.getTime()) / 86_400_000);
   return {
-    from: localDay(addMonths(from, -months)),
-    to: localDay(from),
-    label: months === 1 ? "the month before" : months === 12 ? "the year before" : `the ${months} months before`,
+    windows: [{ from: localDay(before), to: localDay(start) }],
+    divisor: priorDays / days,
+    label: `the average of the ${AVERAGE_MONTHS} months before`,
   };
 }
 
@@ -71,9 +86,10 @@ export function categoryChanges(
   if (!spend.length) return null;
   const earliest = spend.reduce((min, f) => (flowDay(f) < min ? flowDay(f) : min), flowDay(spend[0]));
   // A few quiet days at the start of history are normal; more than that means the window is only partly on file.
-  if (earliest > localDay(addDays(asLocalDate(prev.from), HISTORY_SLACK_DAYS))) return null;
-  const inPrev = flows.filter((f) => flowDay(f) >= prev.from && flowDay(f) < prev.to);
-  const before = new Map(aggregateFlows(applyMerchantRefunds(inPrev)).spendRows.map((r) => [r.label, r.value]));
+  const first = prev.windows[0].from;
+  if (earliest > localDay(addDays(asLocalDate(first), HISTORY_SLACK_DAYS))) return null;
+  const inPrev = flows.filter((f) => prev.windows.some((w) => flowDay(f) >= w.from && flowDay(f) < w.to));
+  const before = new Map(aggregateFlows(applyMerchantRefunds(inPrev)).spendRows.map((r) => [r.label, r.value / prev.divisor]));
   const changes = new Map<string, CategoryChange>();
   for (const row of current) {
     const then = before.get(row.label) ?? 0;
